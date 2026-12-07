@@ -66,3 +66,15 @@ def test_store_isolates_size_and_persists_pause(tmp_path):
     store.rewind("route:10000", 0)
     assert store.history("route:10000") == []
     store.db.close()
+
+def test_friction_uses_quoted_execution_and_handles_spread_edges():
+    from backend.engine import calculate_friction_cost
+    from decimal import Decimal as D
+    args = (D(5000),D('4753.025433'))
+    for rates, status in [(('1','1'),'NO_POSITIVE_SPREAD'),(('1','0.999'),'NO_POSITIVE_SPREAD'),
+                          (('1','1.0000001'),'SPREAD_TOO_SMALL'),(('1','1.000433487'),'RANKED')]:
+        result = calculate_friction_cost(*args, tuple(map(D,rates)),(D('.9995'),D('.997')),D('2.5'),D('.5720853732'))
+        assert result['status'] == status
+        assert D(result['quoted_net']).quantize(D('.01')) == D('-250.05')
+        assert (result['fci'] is not None) == (status=='RANKED')
+        assert D(result['swap_fees']) + D(result['price_impact']) == D(result['spot_proceeds']) - args[1]

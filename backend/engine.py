@@ -64,3 +64,30 @@ class RecoveryController:
             sizes=[loan * ratio for ratio in (D("0.75"),D("0.50"))] if available_sizes is None else sorted({v for v in available_sizes if v<loan},reverse=True)
             return [{"action":"EVALUATE_SIZE","loan":str(value)} for value in sizes[:2]]
         return []
+
+
+def calculate_friction_cost(loan, proceeds, rates, fee_factors, premium, gas):
+    """Decompose one round trip in units of the loan asset."""
+    spot = loan * rates[0] * rates[1]
+    fee_adjusted = spot * fee_factors[0] * fee_factors[1]
+    spread = spot - loan
+    swap_fees = spot - fee_adjusted
+    impact = fee_adjusted - proceeds
+    if spread <= 0:
+        status = "NO_POSITIVE_SPREAD"
+    elif spread / loan < D("0.000001"):  # 0.01 bp
+        status = "SPREAD_TOO_SMALL"
+    else:
+        status = "RANKED"
+    return {
+        "status": status,
+        "fci": str((swap_fees + impact) / spread) if status == "RANKED" else None,
+        "spot_proceeds": str(spot),
+        "fee_adjusted_spot_proceeds": str(fee_adjusted),
+        "gross_spread": str(spread),
+        "swap_fees": str(swap_fees),
+        "price_impact": str(impact),
+        "quoted_net": str(proceeds - loan - premium - gas),
+        "loan_premium": str(premium),
+        "gas": str(gas),
+    }

@@ -12,10 +12,11 @@ def test_unconfigured_observer_auth_pause_resume(tmp_path):
         data = client.get('/v1/dashboard', headers=headers).json()
         assert data['health']['status'] == 'NOT_CONFIGURED'
         assert data['execution_enabled'] is False
-        assert data['latest'] is None
-        assert client.post('/v1/pause', headers=headers).json()['status'] == 'PAUSED'
-        assert client.get('/v1/dashboard', headers=headers).json()['health']['status'] == 'PAUSED'
-        assert client.post('/v1/resume', headers=headers).status_code == 200
+        assert data['comparison_block'] is None
+        assert len(data['strategies'])==9
+        assert client.post('/v1/pause', headers=headers).status_code == 404
+        assert client.get('/v1/attempts/test/prepared', headers=headers).status_code == 404
+        assert client.post('/v1/attempts/test/wallet-submission', headers=headers).status_code == 404
 
 
 def test_missing_server_token_disables_dashboard(tmp_path):

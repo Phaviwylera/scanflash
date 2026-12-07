@@ -155,7 +155,7 @@ def test_route_reload_is_atomic_and_histories_are_separate(tmp_path):
           'token_usd_feed':settings.token_usd_feed,'quoter_a':settings.quoter_a,'router_b':settings.router_b,'loans':['10000','5000']}
     path.write_text(json.dumps([base]))
     store=Store(str(tmp_path/'db.sqlite3'))
-    manager=StrategyManager(settings,store,ExecutorAdapter(store,settings))
+    manager=StrategyManager(settings,store)
     route=manager.load_routes()[0]
     assert manager.key(route,D(10000))!=manager.key(route,D(5000))
     path.write_text(json.dumps([base,{**base,'token_in':'invalid'}]))
@@ -210,8 +210,7 @@ def test_receipt_reconciliation_accounts_for_gas_and_real_profit(tmp_path,monkey
 def test_manager_bounds_concurrency_and_isolates_failing_route(tmp_path):
     settings=cfg(max_concurrency=2)
     store=Store(str(tmp_path/'db.sqlite3'))
-    executor=SimpleNamespace(process=AsyncMock(return_value={'status':'BLOCKED'}))
-    manager=StrategyManager(settings,store,executor)
+    manager=StrategyManager(settings,store)
     routes=manager.load_routes()
     active=0; peak=0
     async def collect(loan,block):
@@ -219,32 +218,18 @@ def test_manager_bounds_concurrency_and_isolates_failing_route(tmp_path):
         active+=1; peak=max(peak,active)
         await asyncio.sleep(.001)
         active-=1
-        return {**row(),'loan':str(loan),'cost':'3'}
+        return {**row(),'loan':str(loan),'cost':'3','builder_payment':'0'}
     async def fail(loan,block): raise RuntimeError('isolated failure')
     for route in routes:
         for loan in route.loans:
-            manager.coordinators[manager.key(route,loan)]=SimpleNamespace(collect=fail if route.id==routes[-1].id else collect)
+            manager.coordinators[manager.key(route,loan)]=SimpleNamespace(collect=fail if route.id==routes[-1].id else collect,
+                marginal_rate=AsyncMock(return_value=(D(1), D(1), {})),
+                w3=SimpleNamespace(eth=SimpleNamespace(get_block=AsyncMock(return_value={'hash':HexBytes(row()['hash'])}))))
     result=asyncio.run(manager.cycle({'number':100,'hash':HexBytes(row()['hash'])}))
     assert len(result)==6
     assert peak<=2
-    assert sum(s['decision']['status']=='ERROR' for s in manager.states.values())==3
-    assert executor.process.await_count==0 # warmup never signs or simulates
-
-
-def test_same_block_poll_preserves_execution_intent(tmp_path):
-    settings=cfg()
-    store=Store(str(tmp_path/'db.sqlite3'))
-    executor=SimpleNamespace(process=AsyncMock())
-    manager=StrategyManager(settings,store,executor)
-    item={**row(),'execution':{'status':'SHADOW_READY','id':'existing'}}
-    item['decision']['net_profit']='337'
-    route=SimpleNamespace(id='test',loans=[D('10000')])
-    manager.load_routes=lambda: [route]
-    manager.key=lambda route,loan: 'test'
-    manager.evaluate=AsyncMock(return_value=item)
-    result=asyncio.run(manager.cycle({'number':100}))
-    assert result[0]['execution']['status']=='SHADOW_READY'
-    executor.process.assert_not_awaited()
+    assert sum('error' in s for s in manager.states.values())==3
+    assert not store.attempts()
 
 
 def test_restricted_signer_accepts_only_its_prepared_atomic_transaction():

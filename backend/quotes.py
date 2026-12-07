@@ -101,3 +101,44 @@ class QuoteCoordinator:
             return result[0],data
         result=await self.contract(getattr(c,f'router_{side}'),ROUTER).functions.getAmountsOut(amount,path).call(block_identifier=block)
         return result[-1],self.w3.codec.encode(['address[]'],[path])
+
+    async def marginal_rate(self, side, token_in, token_out, block):
+        """Return raw output/input rate, fee factor, and reproducible pool state."""
+        c = self.cfg
+        mode = getattr(c, f'mode_{side}')
+        fee = getattr(c, f'fee_{side}') if mode == 'v3' else 3000
+        venue = getattr(c, f'quoter_{side}' if mode == 'v3' else f'router_{side}')
+        if mode == 'v2' and venue.lower() != '0xd9e1ce17f2641f24ae83637ab66a2cca9c378b9f':
+            raise ValueError('Unsupported V2 fee schedule')
+        if not hasattr(self, '_spot_pools'):
+            self._spot_pools = {}
+        key = (venue, token_in, token_out, fee)
+        if key not in self._spot_pools:
+            factory = await self.contract(venue, [abi('factory', [], ['address'])]).functions.factory().call(block_identifier=block)
+            inputs = [('a','address'),('b','address')]
+            if mode == 'v3':
+                inputs.append(('fee','uint24'))
+            method = 'getPool' if mode == 'v3' else 'getPair'
+            args = [Web3.to_checksum_address(token_in), Web3.to_checksum_address(token_out)]
+            if mode == 'v3':
+                args.append(fee)
+            pool = await getattr(self.contract(factory, [abi(method, inputs, ['address'])]).functions, method)(*args).call(block_identifier=block)
+            token0 = await self.contract(pool, [abi('token0', [], ['address'])]).functions.token0().call(block_identifier=block)
+            self._spot_pools[key] = (pool, token0)
+        pool, token0 = self._spot_pools[key]
+        if mode == 'v3':
+            types = ['uint160','int24','uint16','uint16','uint16','uint8','bool']
+            sqrt_price = (await self.contract(pool, [abi('slot0', [], types)]).functions.slot0().call(block_identifier=block))[0]
+            rate = (D(sqrt_price) / D(2)**96)**2
+            state = {'sqrt_price_x96': str(sqrt_price)}
+        else:
+            a, b, _ = await self.contract(pool, [abi('getReserves', [], ['uint112','uint112','uint32'])]).functions.getReserves().call(block_identifier=block)
+            if min(a, b) <= 0:
+                raise ValueError('Empty spot pool')
+            rate = D(b) / D(a)
+            state = {'reserve0': str(a), 'reserve1': str(b)}
+        if rate <= 0:
+            raise ValueError('Invalid spot rate')
+        if token_in.lower() != token0.lower():
+            rate = 1 / rate
+        return rate, 1 - D(fee)/1000000, {'pool': pool, 'token0': token0, 'fee_ppm': fee, **state}

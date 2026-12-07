@@ -33,6 +33,17 @@ class ModelHealth:
             'expected':snapshot['proceeds'],'model_version':'empirical-deterioration-v1',
             'horizon_blocks':1,'prediction_kind':'quote_proceeds_not_realized_profit'})
 
+    def coverage(self, strategy, quantile):
+        resolved = self.store.db.execute(
+            """SELECT breach, lower_bound, actual FROM forecasts
+               WHERE strategy=? AND scope='QUOTE' AND breach IS NOT NULL
+               ORDER BY block DESC LIMIT 500""", (strategy,)).fetchall()
+        excess = [D(lower)-D(actual) for breach,lower,actual in resolved if breach]
+        return {'coverage_samples':len(resolved), 'coverage_breaches':len(excess),
+                'breach_rate':float(D(len(excess))/len(resolved)) if resolved else None,
+                'nominal_breach_rate':float(1-D(quantile)),
+                'mean_breach_excess':str(sum(excess)/len(excess)) if excess else None}
+
     def status(self, strategy, scope='QUOTE'):
         count,breaches=self.store.db.execute('SELECT COUNT(*),COALESCE(SUM(breach),0) FROM forecasts WHERE strategy=? AND scope=? AND breach IS NOT NULL',(strategy,scope)).fetchone()
         # Blocks within the same opportunity are dependent. This checkpoint is

@@ -2,7 +2,6 @@ import asyncio
 import hashlib
 import json
 import time
-import uuid
 from decimal import Decimal as D
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from web3 import Web3
-from .engine import Policy, PolicyEngine, RecoveryController
+from .engine import Policy, RiskEstimator, calculate_friction_cost
 from .model_health import ModelHealth
 from .quotes import QuoteCoordinator
 
@@ -49,8 +48,8 @@ class Route(BaseModel):
 
 
 class StrategyManager:
-    def __init__(self,cfg,store,executor):
-        self.cfg,self.store,self.executor=cfg,store,executor
+    def __init__(self,cfg,store):
+        self.cfg,self.store=cfg,store
         self.health=ModelHealth(store,cfg.drift_window,cfg.drift_alpha)
         self.semaphore=asyncio.Semaphore(cfg.max_concurrency)
         self.coordinators={}
@@ -95,58 +94,7 @@ class StrategyManager:
                 if hasattr(old,'w3'): await old.w3.provider.disconnect()
         work=[self.evaluate(route,loan,block) for route in routes for loan in route.loans]
         results=await asyncio.gather(*work,return_exceptions=True)
-        # Economic ranking is followed by one centralized execution/nonce owner.
-        valid=[r for r in results if isinstance(r,dict)]
-        valid.sort(key=lambda r:D(r['decision']['net_profit']),reverse=True)
-        attempted=set()
-        count=0
-        recovery_root=None
-        failed_route=None
-        for item in valid:
-            item.setdefault('decision_id',str(uuid.uuid4()))
-            if item.get('execution') or item['route_id'] in attempted: continue
-            if self.store.paused(): break
-            quarantine=self.store.db.execute('SELECT value FROM settings WHERE key=?',('quarantine:'+item['route_id'],)).fetchone()
-            if quarantine and float(quarantine[0])>time.time(): continue
-            if item['decision']['status'] not in ('SIMULATION_REQUIRED','GO'): continue
-            if count>=self.cfg.recovery_max_attempts: break
-            if recovery_root:
-                step='EVALUATE_SMALLER_SIZE' if item['route_id']==failed_route else 'EVALUATE_APPROVED_ROUTE'
-                self.store.event(time.time(),'RECOVERY_STEP',{'step':step,'iteration':count+1},decision_id=item['decision_id'],parent_attempt_id=recovery_root,strategy_id=item['strategy'])
-            result=await self.executor.process(item,self.coordinators[item['strategy']],self.cfg,self.health)
-            count+=1
-            item['execution']=result
-            self.store.event(time.time(),'EXECUTION_OUTCOME',result,decision_id=item['decision_id'],attempt_id=result.get('attempt_id'),parent_attempt_id=recovery_root,strategy_id=item['strategy'])
-            self.store.db.execute('UPDATE observations SET payload=? WHERE strategy=? AND block=?',(json.dumps(item),item['strategy'],item['block']))
-            self.store.db.commit()
-            if result['status'] in ('SIMULATION_FAILED','RETRY_SIZE') or (result['status']=='BLOCKED' and result.get('failure_class')=='INFRASTRUCTURE'):
-                recovery_root=recovery_root or result.get('attempt_id') or item['decision_id']
-                failed_route=item['route_id']
-                self.store.event(time.time(),'RECOVERY_CLASSIFY',result,decision_id=item['decision_id'],parent_attempt_id=recovery_root)
-                # Re-evaluate original only on a NEW block; never retry stale intent/nonce.
-                c=self.coordinators[item['strategy']]
-                fresh=await c.w3.eth.get_block('latest')
-                if fresh['hash'].to_0x_hex()!=item['hash'] and count<self.cfg.recovery_max_attempts:
-                    route=next(r for r in routes if r.id==item['route_id'])
-                    refreshed=await self.evaluate(route,D(item['loan']),fresh)
-                    self.store.event(time.time(),'RECOVERY_REFRESH',{'iteration':count+1},parent_attempt_id=recovery_root)
-                    if refreshed and refreshed['decision']['status'] in ('SIMULATION_REQUIRED','GO'):
-                        refreshed['execution']=await self.executor.process(refreshed,c,self.cfg,self.health)
-                        count+=1
-                        self.store.db.execute('UPDATE observations SET payload=? WHERE strategy=? AND block=?',(json.dumps(refreshed),refreshed['strategy'],refreshed['block']))
-                        self.store.db.commit()
-                        if refreshed['execution']['status'] not in ('SIMULATION_FAILED','RETRY_SIZE','BLOCKED','REJECTED'):
-                            attempted.add(item['route_id']); recovery_root=None
-            elif result.get('failure_class')=='CONFIGURATION':
-                self.store.event(time.time(),'RECOVERY_ABORT_INTEGRITY',result,decision_id=item['decision_id'])
-                attempted.add(item['route_id'])
-            else:
-                attempted.add(item['route_id'])
-        if recovery_root and failed_route:
-            self.store.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('quarantine:'+failed_route,str(time.time()+self.cfg.quarantine_seconds)))
-            self.store.db.commit()
-            self.store.event(time.time(),'RECOVERY_ABORT_QUARANTINE',{'route':failed_route,'attempts':count},parent_attempt_id=recovery_root)
-        return valid
+        return [r for r in results if isinstance(r,dict)]
 
     async def evaluate(self,route,loan,block):
         key=self.key(route,loan)
@@ -160,6 +108,7 @@ class StrategyManager:
                     if history and history[-1]['block']>=block['number']:
                         if history[-1]['hash']==block['hash'].to_0x_hex():
                             self.states[key]=history[-1]
+                            if 'friction' not in history[-1]: return None
                             return history[-1]
                         self.store.rewind(key,0)
                         history=[]
@@ -174,19 +123,24 @@ class StrategyManager:
                     model=self.health.status(key)
                     policy=Policy(route.minimum_profit,route.maximum_risk,self.cfg.minimum_observations,
                                   self.cfg.quantile,self.cfg.max_age_seconds)
-                    decision=PolicyEngine().evaluate(row,history,policy,time.time(),self.store.paused())
-                    if model['status']=='PAUSED': decision.update(status='PAUSED',reason='Drift checkpoint breached')
-                    row['decision_id']=str(uuid.uuid4())
-                    row['config_version']=self.store.config_version
-                    row.update(strategy=key,route_id=route.id,symbol=route.symbol,decision=decision,model_health=model)
-                    row['recovery']=RecoveryController().plan(decision['status'],loan,route.loans)
+                    reserve,samples=RiskEstimator().estimate(history,policy)
+                    decision={'samples':samples,'risk_reserve':str(reserve) if reserve is not None else None}
+                    leg_a,leg_b=await asyncio.gather(
+                        c.marginal_rate('a',route.token_in,route.token_out,block['number']),
+                        c.marginal_rate('b',route.token_out,route.token_in,block['number']))
+                    if row['hash']!=block['hash'].to_0x_hex() or (await c.w3.eth.get_block(block['number']))['hash']!=block['hash']:
+                        raise ValueError('REORG_DURING_SPOT_READ')
+                    metrics=calculate_friction_cost(loan,D(row['proceeds']),
+                        (leg_a[0],leg_b[0]),(leg_a[1],leg_b[1]),D(row['premium']),
+                        D(row['cost'])-D(row['builder_payment']))
+                    row.update(strategy=key,route_id=route.id,symbol=route.symbol,
+                               friction=metrics,spot_inputs=[leg_a[2],leg_b[2]],
+                               forecast_uncertainty={**model,**self.health.coverage(key,self.cfg.quantile)})
                     self.health.predict(key,row,decision)
                     self.store.add(key,row)
-                    self.store.event(time.time(),'CANDIDATE_'+decision['status'],decision,decision_id=row['decision_id'],strategy_id=key,block_hash=row['hash'])
                     self.states[key]=row
                     return row
             except Exception as error:
-                self.states[key]={'strategy':key,'route_id':route.id,'loan':str(loan),'error':type(error).__name__,
-                                  'decision':{'status':'ERROR','reason':'Route collection failed; no admission'}}
+                self.states[key]={'strategy':key,'route_id':route.id,'loan':str(loan),'error':type(error).__name__}
                 self.store.event(time.time(),'STRATEGY_ERROR',key+':'+type(error).__name__)
                 return None

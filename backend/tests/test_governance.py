@@ -188,18 +188,6 @@ def test_independent_service_validates_authorizes_signs_and_reserves(tmp_path,mo
     asyncio.run(run())
 
 
-def test_halt_cannot_be_cleared_by_public_resume(tmp_path):
-    from backend.app import create_app
-    cfg=Settings(_env_file=None,rpc_url='',api_token='api',db_path=str(tmp_path/'api.db'))
-    with TestClient(create_app(cfg)) as client:
-        # TestClient's running app owns its database on the portal thread.
-        client.portal.call(lambda: client.app.state.store.halt('TEST_DRAWDOWN'))
-        headers={'Authorization':'Bearer api'}
-        assert client.post('/v1/resume',headers=headers).status_code==409
-        dashboard=client.get('/v1/dashboard',headers=headers).json()
-        assert dashboard['health']['status']=='HALTED' and not dashboard['execution_enabled']
-
-
 def test_audit_export_detects_corruption(tmp_path):
     from backend.export_audit import export
     path=str(tmp_path/'audit.db'); s=Store(path)
@@ -213,24 +201,3 @@ def test_audit_export_detects_corruption(tmp_path):
 def test_signer_rejects_shared_equity_and_proposal_credentials(tmp_path):
     with pytest.raises(ValueError,match='CREDENTIALS_MUST_DIFFER'):
         create_signer(Settings(_env_file=None),db_path=str(tmp_path/'db'),proposal_token='same',equity_token='same')
-
-
-def test_recovery_is_bounded_and_quarantines_failed_route(tmp_path):
-    from backend.strategies import StrategyManager
-    from backend.tests.test_agent import row
-    settings=Settings(_env_file=None,recovery_max_attempts=2)
-    store=Store(str(tmp_path/'db'))
-    executor=SimpleNamespace(process=AsyncMock(return_value={'status':'SIMULATION_FAILED','failure_class':'EXECUTION'}))
-    manager=StrategyManager(settings,store,executor)
-    route=manager.load_routes()[0]
-    manager.load_routes=lambda:[route]
-    async def evaluate(route,loan,block):
-        return {**row(),'loan':str(loan),'route_id':route.id,'strategy':manager.key(route,loan),'decision_id':str(loan),'decision':{'status':'SIMULATION_REQUIRED','net_profit':'300'}}
-    manager.evaluate=evaluate
-    block={'number':100,'hash':HexBytes(row()['hash'])}
-    for loan in route.loans:
-        manager.coordinators[manager.key(route,loan)]=SimpleNamespace(w3=SimpleNamespace(eth=SimpleNamespace(get_block=AsyncMock(return_value=block))))
-    asyncio.run(manager.cycle(block))
-    assert executor.process.await_count==2
-    assert store.db.execute('SELECT value FROM settings WHERE key=?',('quarantine:'+route.id,)).fetchone()
-    assert any(json.loads(r[0])['kind']=='RECOVERY_ABORT_QUARANTINE' for r in store.db.execute('SELECT payload FROM audit'))
