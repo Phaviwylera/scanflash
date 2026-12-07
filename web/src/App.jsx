@@ -781,7 +781,7 @@ function App() {
             <MetricCard icon={Activity} label="QUOTE PROFIT · PRE-GAS" value={quote ? formattedExpectedProfit : "—"} foot={quote ? `Block ${quote.blockNumber.toLocaleString()} · excludes gas` : "Run a route quote to populate"} accent={Boolean(tradeClearsFloor)} />
           </section>
 
-          <AgentDashboard />
+          <AgentDashboard walletProvider={browserProvider} walletAccount={account} />
 
           <div className="workbench-grid">
             <section className="panel trade-panel">

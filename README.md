@@ -1,10 +1,10 @@
 # ScanFlash — Aave V3 Flash-Loan Arbitrage Bot
 
-## DPI operational dashboard
+## DPI agent operational dashboard
 
-The console now includes a read-only DPI agent dashboard backed by a separate
-Python/FastAPI observer. See [backend setup and limitations](backend/README.md)
-and `backend/.env.example` / `web/.env.example`. The observer never signs trades;
+The console includes a multi-strategy DPI agent, defaulting to shadow mode,
+backed by a separate Python/FastAPI worker. See [agent lifecycle](backend/AGENT.md), [backend setup](backend/README.md)
+and `backend/.env.example` / `web/.env.example`. Shadow mode never signs trades;
 the original wallet workbench and keeper remain separate execution paths.
 
 A complete, parameterized reference implementation that flash-borrows from

@@ -1,145 +1,178 @@
+"""Authenticated read API + single-owner multi-strategy agent worker."""
 import asyncio
-import hashlib
-import json
 import secrets
 import time
-from decimal import Decimal
+import re
 from contextlib import asynccontextmanager
-
+from decimal import Decimal as D
 from fastapi import Depends, FastAPI, Header, HTTPException
 from .config import Settings
-from .engine import Policy, PolicyEngine, RecoveryController
-from .quotes import QuoteCoordinator
+from .executor import ExecutorAdapter
+from .strategies import StrategyManager
 from .store import Store
+from pydantic import BaseModel, Field
+
+
+class WalletSubmission(BaseModel):
+    tx_hash: str=Field(pattern=r'^0x[0-9a-fA-F]{64}$')
 
 
 def create_app(settings=None):
-    cfg = settings or Settings()
-    policy = Policy(cfg.minimum_profit, cfg.maximum_risk, cfg.minimum_observations, cfg.quantile, cfg.max_age_seconds)
-    # Namespace all economic settings; never reuse history after a route/config change.
-    public = cfg.model_dump(mode="json", exclude={"api_token", "rpc_url", "db_path"})
-    namespace = hashlib.sha256(json.dumps(public, sort_keys=True).encode()).hexdigest()[:16]
+    cfg=settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app):
-        store = Store(cfg.db_path)
-        app.state.store = store
-        app.state.health = {"status": "STARTING", "last_success": None, "error": None}
-        initial = store.history(f"{namespace}:{cfg.loan}", 1)
-        app.state.latest = initial[-1] if initial else None
-        coordinator = QuoteCoordinator(cfg) if cfg.rpc_url else None
+        store=Store(cfg.db_path)
+        executor=ExecutorAdapter(store,cfg)
+        manager=StrategyManager(cfg,store,executor)
+        app.state.store=store
+        app.state.manager=manager
+        app.state.executor=executor
+        app.state.health={'status':'STARTING','last_success':None,'error':None}
+        manager.load_routes()
+        # Load latest persisted records for immediate restart visibility.
+        for route in manager.routes:
+            for loan in route.loans:
+                key=manager.key(route,loan)
+                rows=store.history(key,1)
+                if rows: manager.states[key]=rows[-1]
 
         async def observe():
+            from .quotes import QuoteCoordinator
+            coordinator=QuoteCoordinator(cfg)
             while True:
                 try:
+                    # Pending receipts are reconciled even while new trades are paused.
+                    await executor.reconcile(coordinator.w3,manager.health)
                     if store.paused():
-                        app.state.health["status"] = "PAUSED"
+                        app.state.health['status']='PAUSED'
                     else:
-                        head = await coordinator.w3.eth.get_block("latest")
-                        # Warm all size histories in parallel over time, before needing recovery.
-                        for multiplier in (1, 0.75, 0.5):
-                            loan = cfg.loan * Decimal(str(multiplier))
-                            key = f"{namespace}:{loan}"
-                            history = store.history(key)
-                            if history and history[-1]["block"] > head["number"]:
-                                store.rewind(key, 0)
-                                store.event(time.time(), "REORG", key)
-                                history = []
-                            if history:
-                                last = history[-1]
-                                canonical = await coordinator.w3.eth.get_block(last["block"])
-                                if canonical["hash"].to_0x_hex() != last["hash"]:
-                                    # Clear the whole calibration window after a fork; a deeper
-                                    # reorg must not leave noncanonical observations in the sample.
-                                    store.rewind(key, 0)
-                                    store.event(time.time(), "REORG", key)
-                                    history = store.history(key)
-                            if history and history[-1]["block"] == head["number"]:
-                                continue
-                            snapshot = await coordinator.collect(loan, head["number"])
-                            decision = PolicyEngine().evaluate(snapshot, history, policy, time.time())
-                            snapshot["decision"] = decision
-                            snapshot["strategy"] = key
-                            snapshot["recovery"] = RecoveryController().plan(decision["status"], loan)
-                            store.add(key, snapshot)
-                            if multiplier == 1:
-                                app.state.latest = snapshot
-                            app.state.health.update(status="OBSERVING", last_success=time.time(), error=None)
+                        block=await coordinator.w3.eth.get_block('latest')
+                        rows=await manager.cycle(block)
+                        if rows:
+                            app.state.health.update(status='OBSERVING',last_success=time.time(),error=None)
+                        else:
+                            app.state.health.update(status='DEGRADED',error='No valid route observations')
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:
-                    # RPC errors can contain authenticated URLs. Expose only a safe error class.
-                    code = type(error).__name__
-                    app.state.health.update(status="DEGRADED", error=code)
-                    store.event(time.time(), "COLLECTION_FAILED", code)
+                    app.state.health.update(status='DEGRADED',error=type(error).__name__)
+                    store.event(time.time(),'AGENT_CYCLE_FAILED',type(error).__name__)
                 await asyncio.sleep(cfg.poll_seconds)
 
-        task = asyncio.create_task(observe()) if coordinator else None
-        if not coordinator:
-            app.state.health.update(status="NOT_CONFIGURED", error="DPI_RPC_URL is required")
+        task=asyncio.create_task(observe()) if cfg.rpc_url else None
+        if not task: app.state.health.update(status='NOT_CONFIGURED',error='DPI_RPC_URL is required')
         try:
             yield
         finally:
             if task:
                 task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+                try: await task
+                except asyncio.CancelledError: pass
             store.db.close()
 
-    app = FastAPI(title="ScanFlash DPI observer", lifespan=lifespan)
+    app=FastAPI(title='ScanFlash multi-strategy agent',lifespan=lifespan)
 
-    def authorize(authorization: str = Header(default="")):
-        if not cfg.api_token:
-            raise HTTPException(503, "DPI_API_TOKEN is not configured")
-        if not secrets.compare_digest(authorization, f"Bearer {cfg.api_token}"):
-            raise HTTPException(401, "Unauthorized")
+    def authorize(authorization: str=Header(default='')):
+        if not cfg.api_token: raise HTTPException(503,'DPI_API_TOKEN is not configured')
+        if not secrets.compare_digest(authorization,f'Bearer {cfg.api_token}'):
+            raise HTTPException(401,'Unauthorized')
 
-    @app.get("/health")
+    @app.get('/health')
     def health():
-        return {"service": "scanflash-dpi", "mode": "read_only"}
+        return {'service':'scanflash-dpi','mode':'read_only' if cfg.execution_mode=='shadow' else 'restricted_live'}
 
-    @app.get("/v1/dashboard", dependencies=[Depends(authorize)])
+    @app.get('/v1/dashboard',dependencies=[Depends(authorize)])
     async def dashboard():
-        latest = app.state.latest
-        now = time.time()
-        stale = not latest or now - latest["timestamp"] > cfg.max_age_seconds
-        status = "PAUSED" if app.state.store.paused() else "STALE" if stale and latest else app.state.health["status"]
-        candidates = [app.state.store.history(f"{namespace}:{cfg.loan * ratio}", 1)
-                      for ratio in (Decimal('0.75'), Decimal('0.5'))]
-        selected = latest
-        if latest and latest["decision"]["status"] == "HIGH_RISK":
-            for rows in candidates:
-                if (rows and rows[-1]["hash"] == latest["hash"] and
-                        rows[-1]["decision"]["status"] in ("GO", "SIMULATION_REQUIRED")):
-                    selected = rows[-1]
-                    break
-        effective = dict(selected["decision"]) if selected else None
-        if effective and status != "OBSERVING":
-            effective.update(status="PAUSED" if status == "PAUSED" else "NO_GO",
-                             reason="Current service health or freshness blocks admission")
-        return {"health": {**app.state.health, "status": status}, "latest": latest,
-                "selected": selected, "effective_decision": effective,
-                "history": app.state.store.history(f"{namespace}:{cfg.loan}", 60),
-                "execution_enabled": False, "stale": stale, "server_time": now,
-                "config": {"chain_id": cfg.chain_id, "loan": str(cfg.loan), "minimum_profit": str(cfg.minimum_profit),
-                           "minimum_observations": cfg.minimum_observations, "max_age_seconds": cfg.max_age_seconds},
-                "recovery_candidates": candidates}
+        manager=app.state.manager
+        states=list(manager.states.values())
+        valid=[s for s in states if 'timestamp' in s]
+        valid.sort(key=lambda r:D(r['decision']['net_profit']),reverse=True)
+        # Preserve the original primary panel; all route results are below it.
+        primary=next((r for r in valid if r['route_id']=='usdc-v3-500-sushi' and D(r['loan'])==cfg.loan),None)
+        selected=primary or (valid[0] if valid else None)
+        stale=not selected or time.time()-selected['timestamp']>cfg.max_age_seconds
+        status='PAUSED' if app.state.store.paused() else 'STALE' if stale and selected else app.state.health['status']
+        decision=dict(selected['decision']) if selected else None
+        if decision and status!='OBSERVING':
+            decision.update(status='PAUSED' if status=='PAUSED' else 'NO_GO',reason='Service health or freshness blocks admission')
+        # Never return signed raw transactions, signing keys, or RPC URLs to UI.
+        attempts=app.state.store.attempts(30)
+        public_attempts=[{k:a.get(k) for k in ('id','strategy','status','created','updated','tx_hash','failure_class','reason','realized_net','outcome','payload_hash')} for a in attempts]
+        routes=[]
+        for s in states:
+            item={k:s.get(k) for k in ('strategy','route_id','symbol','loan','block','timestamp','decision','model_health','execution','error')}
+            item['stale']='timestamp' not in s or time.time()-s['timestamp']>cfg.max_age_seconds
+            if item['stale'] and item['decision']:
+                item['decision']={**item['decision'],'status':'STALE'}
+            item['execution_model_health']=manager.health.status(s['strategy'],'EXECUTION')
+            routes.append(item)
+        return {'health':{**app.state.health,'status':status},'latest':selected,'selected':selected,
+                'effective_decision':decision,'history':app.state.store.history(selected['strategy'],60) if selected else [],
+                'execution_enabled':app.state.executor.signer.ready() and cfg.allow_pilot,
+                'execution_mode':cfg.execution_mode,'stale':stale,'server_time':time.time(),
+                'config':{'chain_id':cfg.chain_id,'loan':str(cfg.loan),'minimum_profit':str(cfg.minimum_profit),
+                          'minimum_observations':cfg.minimum_observations,'max_age_seconds':cfg.max_age_seconds},
+                'recovery_candidates':[[r] for r in valid if selected and r['route_id']==selected['route_id'] and D(r['loan'])<D(selected['loan'])],
+                'strategies':routes,'attempts':public_attempts,
+                'model_health':manager.health.status(selected['strategy']) if selected else {'status':'INSUFFICIENT_DATA'},
+                'execution_readiness':{'signer_configured':bool(cfg.signing_key),'limits_configured':cfg.max_daily_gas_eth>0 and cfg.max_gas_gwei>0 and cfg.max_loan_usd>0,
+                    'contracts_configured':bool(cfg.executor and cfg.operator and cfg.adapter_a and cfg.adapter_b),
+                    'pilot_authorized':cfg.allow_pilot,'submission_configured':bool(cfg.submission_rpc_url)}}
 
-    @app.post("/v1/pause", dependencies=[Depends(authorize)])
+    @app.post('/v1/pause',dependencies=[Depends(authorize)])
     async def pause():
         app.state.store.pause(True)
-        app.state.store.event(time.time(), "OPERATOR_PAUSE", "API bearer credential")
-        return {"status": "PAUSED", "execution_enabled": False}
+        app.state.store.event(time.time(),'OPERATOR_PAUSE','API bearer credential')
+        return {'status':'PAUSED','execution_enabled':False}
 
-    @app.post("/v1/resume", dependencies=[Depends(authorize)])
+    def prepared(attempt_id,for_report=False):
+        if not re.fullmatch(r'[0-9a-f]{64}',attempt_id): raise HTTPException(400,'Invalid attempt ID')
+        record=app.state.store.db.execute('SELECT payload,status FROM attempts WHERE id=?',(attempt_id,)).fetchone()
+        if not record: raise HTTPException(404,'Attempt not found')
+        import json
+        item=json.loads(record[0])
+        if cfg.execution_mode!='shadow' or record[1]!='SHADOW_READY' or (app.state.store.paused() and not for_report):
+            raise HTTPException(409,'Attempt is not available for manual wallet execution')
+        if not for_report and time.time()-item['snapshot']['timestamp']>cfg.max_age_seconds:
+            raise HTTPException(409,'Prepared transaction expired; request a new observation')
+        return item
+
+    @app.get('/v1/attempts/{attempt_id}/prepared',dependencies=[Depends(authorize)])
+    async def prepared_transaction(attempt_id: str):
+        item=prepared(attempt_id)
+        return {'transaction':item['transaction'],'operator':item['route']['operator'],
+                'expires_at':item['snapshot']['timestamp']+cfg.max_age_seconds,'attempt_id':attempt_id,
+                'predicted_net':item['predicted_net'],'payload_hash':item['payload_hash']}
+
+    @app.post('/v1/attempts/{attempt_id}/wallet-submission',dependencies=[Depends(authorize)])
+    async def wallet_submission(attempt_id: str, submission: WalletSubmission):
+        item=prepared(attempt_id,for_report=True)
+        from .quotes import QuoteCoordinator
+        from web3 import Web3
+        from web3.exceptions import TransactionNotFound
+        w3=QuoteCoordinator(cfg).w3
+        try: tx=await w3.eth.get_transaction(submission.tx_hash)
+        except TransactionNotFound: raise HTTPException(409,'Transaction not yet visible; retry reporting its hash')
+        expected=item['transaction']
+        if (tx['from'].lower()!=item['route']['operator'].lower() or tx['to'].lower()!=expected['to'].lower()
+                or tx['input'].to_0x_hex()!=expected['data'] or tx['nonce']!=expected['nonce'] or tx['value']!=0
+                or tx['chainId']!=expected['chainId'] or tx['gas']!=expected['gas']
+                or tx['maxFeePerGas']!=expected['maxFeePerGas'] or tx['maxPriorityFeePerGas']!=expected['maxPriorityFeePerGas']):
+            raise HTTPException(409,'Wallet transaction does not match the simulated intent')
+        app.state.store.forecast({'id':attempt_id,'strategy':item['strategy'],'scope':'EXECUTION',
+            'block':item['snapshot']['block'],'hash':item['snapshot']['hash'],'expected':item['predicted_net'],
+            'lower_bound':item['lower_bound'],'prediction_kind':'conditional_on_success','model_version':'empirical-deterioration-v1'})
+        app.state.store.update_attempt(attempt_id,'SUBMITTED',tx_hash=submission.tx_hash,sender=tx['from'].lower())
+        return {'status':'SUBMITTED','tx_hash':submission.tx_hash}
+
+    @app.post('/v1/resume',dependencies=[Depends(authorize)])
     async def resume():
         app.state.store.pause(False)
-        app.state.store.event(time.time(), "OPERATOR_RESUME", "API bearer credential")
-        return {"status": "RESUMING", "execution_enabled": False}
+        app.state.store.event(time.time(),'OPERATOR_RESUME','API bearer credential')
+        return {'status':'RESUMING','execution_enabled':False}
 
     return app
 
 
-app = create_app()
+app=create_app()

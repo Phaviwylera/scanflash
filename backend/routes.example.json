@@ -1,0 +1,59 @@
+[
+  {
+    "token_in": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "token_out": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    "symbol": "USDC",
+    "token_usd_feed": "0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6",
+    "quoter_a": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+    "quoter_b": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+    "router_a": "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+    "router_b": "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+    "loans": [
+      "10000",
+      "7500",
+      "5000"
+    ],
+    "minimum_profit": "100",
+    "maximum_risk": "100",
+    "id": "usdc-v3-500-sushi"
+  },
+  {
+    "token_in": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "token_out": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    "symbol": "USDC",
+    "token_usd_feed": "0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6",
+    "quoter_a": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+    "quoter_b": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+    "router_a": "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+    "router_b": "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+    "loans": [
+      "10000",
+      "7500",
+      "5000"
+    ],
+    "minimum_profit": "100",
+    "maximum_risk": "100",
+    "id": "usdc-sushi-v3-500",
+    "mode_a": "v2",
+    "mode_b": "v3"
+  },
+  {
+    "token_in": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+    "token_out": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+    "symbol": "USDC",
+    "token_usd_feed": "0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6",
+    "quoter_a": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+    "quoter_b": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+    "router_a": "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+    "router_b": "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+    "loans": [
+      "10000",
+      "7500",
+      "5000"
+    ],
+    "minimum_profit": "100",
+    "maximum_risk": "100",
+    "id": "usdc-v3-3000-sushi",
+    "fee_a": 3000
+  }
+]

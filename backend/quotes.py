@@ -38,8 +38,11 @@ class QuoteCoordinator:
         feed = self.contract(address, FEED)
         decimals, data = await asyncio.gather(feed.functions.decimals().call(block_identifier=block["number"]),
                                               feed.functions.latestRoundData().call(block_identifier=block["number"]))
+        maximum_age=self.cfg.feed_max_age_seconds
+        if address.lower()==self.cfg.eth_usd_feed.lower():
+            maximum_age=min(maximum_age,self.cfg.eth_feed_max_age_seconds)
         if (data[1] <= 0 or data[3] == 0 or data[3] > block["timestamp"]
-                or block["timestamp"] - data[3] > self.cfg.feed_max_age_seconds or data[4] < data[0]):
+                or block["timestamp"] - data[3] > maximum_age or data[4] < data[0]):
             raise ValueError("STALE_PRICE_REFERENCE")
         return D(data[1]) / D(10)**decimals
 
@@ -55,18 +58,16 @@ class QuoteCoordinator:
             self.contract(c.aave_pool, POOL).functions.FLASHLOAN_PREMIUM_TOTAL().call(block_identifier=number),
             self.feed(c.eth_usd_feed, block), self.feed(c.token_usd_feed, block),
             self.w3.eth.fee_history(5, number, [75]))
-        if decimals != 6:
-            raise ValueError("UNEXPECTED_USDC_DECIMALS")
+        if not 0 <= decimals <= 36:
+            raise ValueError("INVALID_TOKEN_DECIMALS")
         scale = D(10)**decimals
         raw_amount = loan * scale
         if raw_amount != raw_amount.to_integral_value():
             raise ValueError("LOAN_PRECISION_EXCEEDS_TOKEN_DECIMALS")
         amount = int(raw_amount)
-        path = bytes.fromhex(c.token_in[2:]) + c.fee_a.to_bytes(3, "big") + bytes.fromhex(c.token_out[2:])
-        first = await self.contract(c.quoter_a, QUOTER).functions.quoteExactInput(path, amount).call(block_identifier=number)
-        second = await self.contract(c.router_b, ROUTER).functions.getAmountsOut(
-            first[0], [Web3.to_checksum_address(c.token_out), Web3.to_checksum_address(c.token_in)]).call(block_identifier=number)
-        if first[0] <= 0 or second[-1] <= 0:
+        out_a, data_a = await self.quote_leg('a', c.token_in, c.token_out, amount, number)
+        out_b, data_b = await self.quote_leg('b', c.token_out, c.token_in, out_a, number)
+        if out_a <= 0 or out_b <= 0:
             raise ValueError("EMPTY_QUOTE")
         # Conservative upward rounding; actual premium remains lender-controlled.
         premium = int((D(amount) * D(premium_bps) / 10000).to_integral_value(rounding=ROUND_CEILING))
@@ -75,36 +76,28 @@ class QuoteCoordinator:
         base_fee = int(fees["baseFeePerGas"][-1])  # next-block estimate
         gas_price = base_fee + tip
         gas_units = c.gas_units
-        simulation_ok = False
-        simulation_status = "EXECUTOR_NOT_CONFIGURED"
-        args = None
-        if all([c.executor, c.operator, c.adapter_a, c.adapter_b]):
-            # Independent floor covers target profit and the configured gas budget.
-            reserve = D(gas_units) * D(gas_price) / D(10)**18 * eth_usd / token_usd + c.builder_payment
-            floor = int(((c.minimum_profit + reserve) * scale).to_integral_value(rounding=ROUND_CEILING))
-            args = (Web3.to_checksum_address(c.token_in), Web3.to_checksum_address(c.token_out),
-                    Web3.to_checksum_address(c.adapter_a), Web3.to_checksum_address(c.adapter_b), amount,
-                    first[0] * (10000-c.slippage_bps)//10000, second[-1] * (10000-c.slippage_bps)//10000,
-                    floor, block["timestamp"] + 60, path,
-                    self.w3.codec.encode(["address[]"], [[Web3.to_checksum_address(c.token_out), Web3.to_checksum_address(c.token_in)]]))
-            call = self.contract(c.executor, EXECUTOR).functions.executeArbitrage(args)
-            try:
-                await call.call({"from": Web3.to_checksum_address(c.operator)}, block_identifier=number)
-                estimated = await call.estimate_gas({"from": Web3.to_checksum_address(c.operator)}, block_identifier=number)
-                gas_units = max(gas_units, estimated)
-                simulation_ok = True
-                simulation_status = "EXACT_CALL_PASSED"
-            except Exception:
-                simulation_status = "EXACT_CALL_FAILED"
         after = await self.w3.eth.get_block(number)
         if after["hash"] != block["hash"]:
             raise ValueError("REORG_DURING_QUOTE")
         cost = D(gas_units) * D(gas_price) / D(10)**18 * eth_usd / token_usd + c.builder_payment
         return {"block": number, "hash": block["hash"].to_0x_hex(), "parent_hash": block["parentHash"].to_0x_hex(),
                 "timestamp": block["timestamp"], "observed_at": time.time(), "loan": str(loan),
-                "amount_in_raw": str(amount), "amount_out_a_raw": str(first[0]), "amount_out_b_raw": str(second[-1]),
-                "proceeds": str(D(second[-1])/scale), "premium": str(D(premium)/scale), "premium_bps": str(premium_bps),
+                "amount_in_raw": str(amount), "amount_out_a_raw": str(out_a), "amount_out_b_raw": str(out_b),
+                "proceeds": str(D(out_b)/scale), "premium": str(D(premium)/scale), "premium_bps": str(premium_bps),
                 "cost": str(cost), "gas_units": gas_units, "gas_gwei": str(D(gas_price)/D(10)**9),
                 "builder_payment": str(c.builder_payment), "eth_usd": str(eth_usd), "token_usd": str(token_usd),
                 "cost_source": "simulated gas or configured conservative gas budget; next-block fee forecast",
-                "simulation_ok": simulation_ok, "simulation_status": simulation_status}
+                "token_decimals": decimals, "data_a": data_a.hex(), "data_b": data_b.hex(),
+                "gas_price_wei": gas_price, "priority_fee_wei": tip,
+                "simulation_ok": False, "simulation_status": "SIMULATION_NOT_REQUESTED"}
+
+    async def quote_leg(self, side, token_in, token_out, amount, block):
+        c=self.cfg
+        mode=getattr(c, f'mode_{side}', 'v3' if side=='a' else 'v2')
+        path=[Web3.to_checksum_address(token_in),Web3.to_checksum_address(token_out)]
+        if mode=='v3':
+            data=bytes.fromhex(token_in[2:])+getattr(c,f'fee_{side}').to_bytes(3,'big')+bytes.fromhex(token_out[2:])
+            result=await self.contract(getattr(c,f'quoter_{side}'),QUOTER).functions.quoteExactInput(data,amount).call(block_identifier=block)
+            return result[0],data
+        result=await self.contract(getattr(c,f'router_{side}'),ROUTER).functions.getAmountsOut(amount,path).call(block_identifier=block)
+        return result[-1],self.w3.codec.encode(['address[]'],[path])

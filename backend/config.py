@@ -1,6 +1,7 @@
 from decimal import Decimal
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import Literal
 
 
 class Settings(BaseSettings):
@@ -33,6 +34,21 @@ class Settings(BaseSettings):
     eth_usd_feed: str = "0x5f4eC3Df9cbd43714FE2740f5E3616155c5b8419"
     token_usd_feed: str = "0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6"
     feed_max_age_seconds: int = Field(3600, ge=1)
+    eth_feed_max_age_seconds: int = Field(3600, ge=1)
+    routes_path: str = ""
+    max_concurrency: int = Field(2, ge=1, le=8)
+    execution_mode: Literal["shadow", "live"] = "shadow"
+    signing_key: str = Field("", repr=False)
+    max_daily_gas_eth: Decimal = Field(Decimal("0"), ge=0)
+    max_gas_gwei: Decimal = Field(Decimal("0"), ge=0)
+    max_loan_usd: Decimal = Field(Decimal("0"), ge=0)
+    confirmations: int = Field(3, ge=1)
+    drift_window: int = Field(100, ge=100)
+    drift_alpha: float = Field(0.01, gt=0, lt=0.1)
+    allow_pilot: bool = False
+    submission_rpc_url: str = ""
+    profit_recipient: str = ""
+    strategy_timeout_seconds: int = Field(25, ge=1, le=120)
 
     @model_validator(mode="after")
     def supported_chain(self):

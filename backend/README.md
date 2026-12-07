@@ -1,74 +1,58 @@
-# DPI observation service
+# ScanFlash DPI agent backend
 
-Read-only Mainnet USDC -> Uniswap V3 -> Sushi V2 -> USDC observer. No signing,
-transaction sending, or autonomous control of the existing keeper. V3 fees and
-V2 fees/price impact are included in quotes and are never deducted twice.
+Persistent single-process FastAPI worker with live quoting, isolated route risk
+histories, automatic exact simulation for qualifying candidates, durable execution
+intents, bounded recovery, receipt reconciliation, and drift diagnostics.
 
-## Run
+Default mode is SHADOW: no server-side signing or transaction submission.
+See [AGENT.md](AGENT.md) for exact capabilities, limits, signing requirements,
+accounting, manual MetaMask integration, and drift interpretation.
 
-From the repository root:
+## Install and run from the repository root
 
 ```sh
 python -m venv .venv
 .venv/bin/pip install -r backend/requirements.lock
-# Merge backend/.env.example values into .env, supply RPC and a random API token.
-# Use a writable persistent DPI_DB_PATH (for local use: ./dpi.sqlite3).
+# Merge backend/.env.example into .env and configure RPC, API token, DB path.
 .venv/bin/uvicorn backend.app:app --host 0.0.0.0 --port 8000 --workers 1
 ```
 
-Alternatively build `docker build -f backend/Dockerfile -t scanflash-dpi .` and
-mount a persistent volume at `/data`. Deploy behind HTTPS. Exactly one worker
-owns collection and SQLite. Do not horizontally replicate this service; move
-state and worker ownership to a shared transactional store before doing so.
+Container:
 
-Vercel project root remains `web`, build `npm run build`, output `dist`.
-Set `AGENT_API_BASE_URL` and `AGENT_API_TOKEN` as server runtime variables.
-`web/api/agent.js` proxies read-only dashboard data without exposing credentials.
-Vite's local dev server does not emulate Vercel Functions; use `vercel dev` to
-exercise the gateway locally. Operational metrics exposed by this GET route are
-public like the existing console; protect the deployment if these are private.
-Pause/resume are backend-only authenticated POST routes and are not proxied.
+```sh
+docker build -f backend/Dockerfile -t scanflash-dpi .
+```
 
-## What the dashboard means
+Mount persistent writable storage at /data, owned by UID 10001. Supply environment
+secrets at runtime; deploy behind HTTPS. One worker owns the SQLite database and
+operator nonce queue. Do not horizontally replicate it without shared transactional
+coordination. Existing observation tables are preserved by additive migrations.
 
-The agent observes three loan sizes independently: 100%, 75%, and 50%.
-History is namespaced by configuration and loan size. Only consecutive,
-parent-linked blocks contribute to one-block losses. Skipped blocks are not
-silently backfilled or mislabeled. Reorgs reset the affected calibration window.
-The current observation is evaluated using prior observations only: 31 prior
-snapshots provide 30 losses; the next snapshot can receive a calibrated POC DPI.
-The empirical nearest-rank 95th percentile is a POC estimator, not production
-statistical validation. A smaller size must independently warm its own history.
+DPI_ROUTES_PATH can point to a mounted JSON file based on routes.example.json.
+The manifest is reloaded each cycle, with all-or-nothing validation. Default routes
+scan USDC/WETH across Uniswap 500/Sushi, Sushi/Uniswap 500, Uniswap 3000/Sushi,
+at 10,000/7,500/5,000 USDC. This is a configured scanner, not automatic discovery
+of all Ethereum pools. Non-USDC routes require explicit feeds and route config.
 
-Network fees use feeHistory's next-base-fee estimate plus median recent 75th
-percentile priority fees. Gas consumption is the larger of the configured
-budget and exact-call gas estimate, when available. Chainlink ETH/USD and
-USDC/USD references convert gas into USDC, rejecting stale/invalid answers.
-This is a forecast: public priority fees do not reveal builder clearing bids.
+## Vercel
 
-Without a configured deployed executor/operator/adapters, a profitable DPI is
-`SIMULATION_REQUIRED`, never `GO`. Exact executor calls are read-only; even GO
-does not submit a transaction or guarantee inclusion/profit. The dashboard is
-independent from the original wallet workbench and JS keeper; those existing
-execution paths do not acquire DPI protections through this addition.
+Project root: web. Build: npm run build. Output: dist.
+Set AGENT_API_BASE_URL and AGENT_API_TOKEN as server-only production variables.
+The gateway reads dashboard/prepared intent data and reports matching wallet hashes.
+It does not expose pause/resume or RPC credentials. Vite alone does not emulate
+Vercel Functions; use vercel dev for the gateway. Operational metrics remain public
+like the existing console; protect the deployment if these are private.
 
-Recovery is limited to evaluating smaller-size observations. No bid escalation,
-route switching, live signing, drift retraining, or insurance claims are implied.
-RPC errors are recorded by class only so credential-bearing URLs cannot leak.
-Pausing persists across restarts. A single-process SQLite store is not an
-immutable audit archive. Event retention/archival is a production follow-up.
-
-## Verify
+## Checks
 
 ```sh
 .venv/bin/python -m pytest backend/tests -q
 cd web
-npm ci
+npm test
 npm run build
 ```
 
-The 100-transition test is explicitly SYNTHETIC and checks causal math and
-reconciliation. It is not the requested historical-data replay and provides no
-market-performance evidence. Live RPC collection requires supplied credentials;
-historical replay additionally requires an archive-capable provider and chosen
-block range. Neither is fabricated from mock data.
+Deterministic replay and mocked execution tests are synthetic. They verify lifecycle
+invariants and accounting, not historical Mainnet profitability. Live quotes are
+real data; successful simulations do not guarantee inclusion or realized profit.
+Actual funded signing requires separately provisioned contracts, key and caps.

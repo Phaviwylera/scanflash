@@ -51,7 +51,7 @@ def test_quote_pipeline_pins_both_legs_and_does_not_double_count_fees():
     assert result['premium'] == '5'
     assert D(result['cost']) == D('13.5')
     assert result['simulation_ok'] is False
-    assert result['simulation_status'] == 'EXECUTOR_NOT_CONFIGURED'
+    assert result['simulation_status'] == 'SIMULATION_NOT_REQUESTED'
     assert result['hash'] == block['hash'].to_0x_hex()
 
 

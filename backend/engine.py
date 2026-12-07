@@ -59,7 +59,8 @@ class PolicyEngine:
 
 
 class RecoveryController:
-    def plan(self, status, loan):
+    def plan(self, status, loan, available_sizes=None):
         if status == "HIGH_RISK":
-            return [{"action": "EVALUATE_SIZE", "loan": str(loan * ratio)} for ratio in (D("0.75"), D("0.50"))]
+            sizes=[loan * ratio for ratio in (D("0.75"),D("0.50"))] if available_sizes is None else sorted({v for v in available_sizes if v<loan},reverse=True)
+            return [{"action":"EVALUATE_SIZE","loan":str(value)} for value in sizes[:2]]
         return []

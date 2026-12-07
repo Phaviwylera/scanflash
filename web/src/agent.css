@@ -10,6 +10,20 @@
 .agent-label svg { color:var(--lime); }
 .agent-verdict { font:600 16px var(--mono); color:#dfc18c; margin:18px 0 10px; overflow-wrap:anywhere; }
 .agent-go { color:var(--lime); }
+.agent-extension { margin-top:20px; border-top:1px solid var(--border); padding-top:16px; }
+.agent-extension h3 { font-size:14px; font-weight:500; }
+.agent-extension p,.agent-attempt small { color:#89988f; font-size:11px; line-height:1.6; }
+.agent-table-wrap { overflow-x:auto; }
+.agent-extension table { width:100%; border-collapse:collapse; font-size:10px; text-align:left; }
+.agent-extension th,.agent-extension td { padding:12px 10px; border-bottom:1px solid var(--border); }
+.agent-extension th { color:#89988f; font-weight:500; }
+.agent-extension td { font-family:var(--mono); }
+.agent-extension small { display:block; margin-top:5px; color:#89988f; }
+.agent-extension button { border:1px solid var(--border); border-radius:6px; padding:9px; background:#18251e; color:var(--lime); cursor:pointer; }
+.agent-extension button:disabled { opacity:.4; cursor:default; }
+.agent-attempt,.agent-review { padding:12px 0; border-top:1px solid var(--border); overflow-wrap:anywhere; font-size:11px; }
+.agent-review { border:1px solid var(--border); border-radius:8px; padding:16px; margin-top:16px; }
+.agent-review button { margin-right:8px; }
 .agent-score { font:500 29px var(--mono); margin:18px 0 8px; overflow-wrap:anywhere; }
 .agent-score small { display:block; color:#84918d; font:10px var(--mono); margin-top:8px; }
 .agent-card p { color:#89988f; font-size:11px; line-height:1.65; min-height:36px; overflow-wrap:anywhere; }
