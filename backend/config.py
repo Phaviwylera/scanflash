@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     submission_rpc_url: str = ""
     profit_recipient: str = ""
     strategy_timeout_seconds: int = Field(25, ge=1, le=120)
+    mandate_path: str = ""
+    signer_url: str = ""
+    signer_token: str = Field("", repr=False)
+    recovery_max_attempts: int = Field(5, ge=1, le=5)
+    quarantine_seconds: int = Field(86400, ge=60)
 
     @model_validator(mode="after")
     def supported_chain(self):

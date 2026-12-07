@@ -180,3 +180,12 @@ realized balances. Quotes carry a `SLIPPAGE_BPS` buffer and a configurable
 ## License
 
 MIT
+
+### Governed execution upgrade
+
+The independent signer, approved route/intent contract interface, durable budget
+reservations, 5% drawdown stop, reconciliation alerts and linked audit chain are
+described in [the governed-execution runbook](backend/MANDATE.md). This release
+remains shadow-only until the separate funded activation requirements are met.
+The software signer is not an HSM; the equity endpoint requires independently
+verified attestations. No new Mainnet contract is deployed by a backend update.

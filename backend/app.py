@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from decimal import Decimal as D
 from fastapi import Depends, FastAPI, Header, HTTPException
 from .config import Settings
+from .governance import load_manifest, ExecutionMandate
 from .executor import ExecutorAdapter
 from .strategies import StrategyManager
 from .store import Store
@@ -23,6 +24,12 @@ def create_app(settings=None):
     @asynccontextmanager
     async def lifespan(app):
         store=Store(cfg.db_path)
+        if cfg.mandate_path:
+            manifest,mandate,version=load_manifest(cfg.mandate_path)
+            store.register_mandate(version,manifest)
+        else:
+            mandate=ExecutionMandate()
+            store.register_mandate(mandate.version,mandate.model_dump(mode='json'))
         executor=ExecutorAdapter(store,cfg)
         manager=StrategyManager(cfg,store,executor)
         app.state.store=store
@@ -92,10 +99,10 @@ def create_app(settings=None):
         primary=next((r for r in valid if r['route_id']=='usdc-v3-500-sushi' and D(r['loan'])==cfg.loan),None)
         selected=primary or (valid[0] if valid else None)
         stale=not selected or time.time()-selected['timestamp']>cfg.max_age_seconds
-        status='PAUSED' if app.state.store.paused() else 'STALE' if stale and selected else app.state.health['status']
+        status='HALTED' if app.state.store.halted() else 'PAUSED' if app.state.store.paused() else 'STALE' if stale and selected else app.state.health['status']
         decision=dict(selected['decision']) if selected else None
         if decision and status!='OBSERVING':
-            decision.update(status='PAUSED' if status=='PAUSED' else 'NO_GO',reason='Service health or freshness blocks admission')
+            decision.update(status=status if status in ('PAUSED','HALTED') else 'NO_GO',reason='Service health or freshness blocks admission')
         # Never return signed raw transactions, signing keys, or RPC URLs to UI.
         attempts=app.state.store.attempts(30)
         public_attempts=[{k:a.get(k) for k in ('id','strategy','status','created','updated','tx_hash','failure_class','reason','realized_net','outcome','payload_hash')} for a in attempts]
@@ -109,14 +116,15 @@ def create_app(settings=None):
             routes.append(item)
         return {'health':{**app.state.health,'status':status},'latest':selected,'selected':selected,
                 'effective_decision':decision,'history':app.state.store.history(selected['strategy'],60) if selected else [],
-                'execution_enabled':app.state.executor.signer.ready() and cfg.allow_pilot,
+                'execution_enabled':app.state.executor.signer.ready() and cfg.allow_pilot and not app.state.store.paused(),
+                'governance':{'config_version':app.state.store.config_version,'halt_reason':app.state.store.halted(),'treasury':ExecutionMandate().treasury,'funded_submission':'independent signer + fresh scoped equity + approved manifest required'},
                 'execution_mode':cfg.execution_mode,'stale':stale,'server_time':time.time(),
                 'config':{'chain_id':cfg.chain_id,'loan':str(cfg.loan),'minimum_profit':str(cfg.minimum_profit),
                           'minimum_observations':cfg.minimum_observations,'max_age_seconds':cfg.max_age_seconds},
                 'recovery_candidates':[[r] for r in valid if selected and r['route_id']==selected['route_id'] and D(r['loan'])<D(selected['loan'])],
                 'strategies':routes,'attempts':public_attempts,
                 'model_health':manager.health.status(selected['strategy']) if selected else {'status':'INSUFFICIENT_DATA'},
-                'execution_readiness':{'signer_configured':bool(cfg.signing_key),'limits_configured':cfg.max_daily_gas_eth>0 and cfg.max_gas_gwei>0 and cfg.max_loan_usd>0,
+                'execution_readiness':{'signer_configured':app.state.executor.signer.ready(),'limits_configured':cfg.max_daily_gas_eth>0 and cfg.max_gas_gwei>0 and cfg.max_loan_usd>0,
                     'contracts_configured':bool(cfg.executor and cfg.operator and cfg.adapter_a and cfg.adapter_b),
                     'pilot_authorized':cfg.allow_pilot,'submission_configured':bool(cfg.submission_rpc_url)}}
 
@@ -168,6 +176,7 @@ def create_app(settings=None):
 
     @app.post('/v1/resume',dependencies=[Depends(authorize)])
     async def resume():
+        if app.state.store.halted(): raise HTTPException(409,'HALTED requires independently reviewed recovery; resume cannot clear it')
         app.state.store.pause(False)
         app.state.store.event(time.time(),'OPERATOR_RESUME','API bearer credential')
         return {'status':'RESUMING','execution_enabled':False}

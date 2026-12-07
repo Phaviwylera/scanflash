@@ -259,6 +259,7 @@ def test_restricted_signer_accepts_only_its_prepared_atomic_transaction():
         adapter=ExecutorAdapter(store,settings)
         c=QuoteCoordinator(settings)
         tx,cost=adapter.transaction(row(),c,D(5),300000,3000000000,1000000000,7)
-        signed=adapter.signer.sign(tx,settings.executor,D(10000))
+        signed=RestrictedSigner(settings).sign(tx,settings.executor,D(10000))
+        assert not adapter.signer.ready() # Collector no longer accepts an in-process key
         assert Account.recover_transaction(signed.raw_transaction)==account.address
         assert cost==D('2.7')

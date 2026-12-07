@@ -12,12 +12,15 @@ from eth_account import Account
 from web3 import AsyncWeb3, AsyncHTTPProvider, Web3
 from web3.exceptions import TransactionNotFound
 from .quotes import EXECUTOR, abi
+import httpx
+from .governance import load_manifest
+from .settlement import settled_pnl
 
 READ_EXECUTOR=[abi('pool',[],['address']),abi('profitRecipient',[],['address']),
                abi('owner',[],['address']),abi('isKeeper',[('account','address')],['bool'])]
 PROFIT_TOPIC=Web3.keccak(text='ProfitSent(address,address,uint256)').to_0x_hex()
 FATAL=['NotKeeper()','NotOwner()','NotPool()','Paused()','SameDex()','SameToken()',
-       'InvalidInitiator(address)','UnexpectedAsset(address,address)','UnexpectedAmount(uint256,uint256)']
+       'PolicyDenied()','InvalidInitiator(address)','UnexpectedAsset(address,address)','UnexpectedAmount(uint256,uint256)']
 
 
 def classify_failure(error):
@@ -53,11 +56,25 @@ class RestrictedSigner:
         return self.account.sign_transaction(tx)
 
 
+class RemoteSigner:
+    """Collector holds only a scoped service credential, never the trading key."""
+    def __init__(self,cfg): self.cfg=cfg
+    def ready(self):
+        return bool(self.cfg.execution_mode=='live' and self.cfg.signer_url and self.cfg.signer_token and self.cfg.mandate_path and not self.cfg.signing_key)
+    async def request(self,path,body):
+        if not self.ready(): raise ValueError('INDEPENDENT_SIGNER_NOT_CONFIGURED')
+        # Internal loopback/private service only; no browser or public proxy.
+        async with httpx.AsyncClient(timeout=40) as client:
+            result=await client.post(self.cfg.signer_url.rstrip('/')+path,json=body,headers={'Authorization':'Bearer '+self.cfg.signer_token})
+            result.raise_for_status()
+            return result.json()
+
+
 class ExecutorAdapter:
     def __init__(self,store,cfg):
         self.store,self.cfg=store,cfg
         self.lock=asyncio.Lock()
-        self.signer=RestrictedSigner(cfg)
+        self.signer=RemoteSigner(cfg)
         for item in store.attempts(10000):
             if item['status']=='PREPARED' and not item.get('tx_hash'):
                 store.update_attempt(item['id'],'BLOCKED',reason='Recovered unsigned intent after restart')
@@ -101,7 +118,7 @@ class ExecutorAdapter:
         operator=Web3.to_checksum_address(c.cfg.operator)
         opportunity=hashlib.sha256((row['strategy']+':'+row['hash']).encode()).hexdigest()
         now=time.time()
-        attempt={'id':opportunity,'opportunity':opportunity,'strategy':row['strategy'],'created':now,
+        attempt={'config_version':self.store.config_version,'id':opportunity,'opportunity':opportunity,'strategy':row['strategy'],'created':now,
                  'sender':operator.lower() if cfg.execution_mode=='live' else '', 'snapshot':row,
                  'route':{key:getattr(c.cfg,key) for key in ('executor','operator','adapter_a','adapter_b','token_in','token_out','token_usd_feed','eth_usd_feed')},
                  'reserved_wei':0}
@@ -127,12 +144,21 @@ class ExecutorAdapter:
             gas=row['gas_units']
             risk=D(row['decision']['risk_reserve'])
             tx,cost=self.transaction(row,c,risk,gas,fee,int(row['priority_fee_wei']),nonce)
+            if cfg.execution_mode=='live':
+                if not self.signer.ready(): raise ValueError('CONFIGURATION_INDEPENDENT_SIGNER_REQUIRED')
+                auth=await self.signer.request('/v1/authorize',{'attempt_id':opportunity,'transaction':tx})
+                tx=auth['transaction']
+                if auth['config_version']!=self.store.config_version: raise ValueError('CONFIGURATION_MANDATE_MISMATCH')
             call={**tx,'from':operator}
             await c.w3.eth.call(call,block_identifier=block['number'])
             estimated=await c.w3.eth.estimate_gas(call,block_identifier=block['number'])
             gas=max(gas,(estimated*120+99)//100)
             # Final payload/floor must be simulated again after changing gas.
             tx,cost=self.transaction(row,c,risk,gas,fee,int(row['priority_fee_wei']),nonce)
+            if cfg.execution_mode=='live':
+                auth=await self.signer.request('/v1/authorize',{'attempt_id':opportunity,'transaction':tx})
+                tx=auth['transaction']
+                if auth['config_version']!=self.store.config_version: raise ValueError('CONFIGURATION_MANDATE_MISMATCH')
             net=D(row['proceeds'])-D(row['loan'])-D(row['premium'])-cost
             if net<=c.cfg.minimum_profit+risk:
                 self.store.update_attempt(opportunity,'REJECTED',reason='DPI failed after gas repricing')
@@ -167,17 +193,21 @@ class ExecutorAdapter:
             if self.store.paused() or time.time()-row['timestamp']>cfg.max_age_seconds:
                 self.store.update_attempt(opportunity,'REJECTED',reason='Pause/freshness gate changed before signing')
                 return {'status':'REJECTED','reason':'Pause/freshness gate changed before signing'}
-            signed=self.signer.sign(tx,c.cfg.executor,D(row['loan'])*D(row['token_usd']))
-            tx_hash=signed.hash.to_0x_hex()
-            # Persist signed bytes BEFORE network IO. Crash/timeout cannot result
-            # in a new nonce being allocated for the same opportunity.
-            self.store.update_attempt(opportunity,'SIGNED',tx_hash=tx_hash,raw_transaction=signed.raw_transaction.to_0x_hex(),recipient=recipient)
+            self.store.update_attempt(opportunity,'UNKNOWN',reason='Independent signature request in progress; nonce retained')
+            signed=await self.signer.request('/v1/sign',{'attempt_id':opportunity,'transaction':tx})
+            raw=bytes.fromhex(signed['raw_transaction'].removeprefix('0x'))
+            tx_hash=Web3.keccak(raw).to_0x_hex()
+            if tx_hash!=signed['tx_hash'] or Account.recover_transaction(raw).lower()!=operator.lower():
+                self.store.halt('SIGNER_RESPONSE_INTEGRITY')
+                raise ValueError('SIGNER_RESPONSE_INTEGRITY')
+            # Persist bytes before any network IO; nonce remains reserved on uncertainty.
+            self.store.update_attempt(opportunity,'SIGNED',tx_hash=tx_hash,raw_transaction='0x'+raw.hex(),recipient=recipient)
             self.store.forecast({'id':opportunity,'strategy':row['strategy'],'scope':'EXECUTION',
                 'block':row['block'],'hash':row['hash'],'lower_bound':str(net-risk),'expected':str(net),
                 'prediction_kind':'conditional_on_success','model_version':'empirical-deterioration-v1'})
             submission=AsyncWeb3(AsyncHTTPProvider(cfg.submission_rpc_url,request_kwargs={'timeout':10}))
             try:
-                returned=await submission.eth.send_raw_transaction(signed.raw_transaction)
+                returned=await submission.eth.send_raw_transaction(raw)
                 if returned.to_0x_hex()!=tx_hash: raise ValueError('HASH_MISMATCH')
                 self.store.update_attempt(opportunity,'SUBMITTED')
             except Exception:
@@ -194,11 +224,25 @@ class ExecutorAdapter:
             if kind=='CONFIGURATION':
                 self.store.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('executor_pause:'+row['route_id'],'1'))
                 self.store.db.commit()
-            return {'status':'SIMULATION_FAILED' if kind=='EXECUTION' else 'BLOCKED','failure_class':kind}
+            return {'status':'SIMULATION_FAILED' if kind=='EXECUTION' else 'BLOCKED','failure_class':kind,'attempt_id':opportunity}
 
     async def reconcile(self,w3,health):
+        if self.signer.ready():
+            try:
+                governance=await self.signer.request('/v1/reconcile',{})
+                if governance.get('halted'): self.store.halt('SIGNER_'+governance['halted'])
+            except Exception:
+                self.store.halt('SIGNER_RECONCILIATION_UNAVAILABLE')
         for item in self.store.attempts(pending=True):
             try:
+                if not item.get('tx_hash'):
+                    if not self.signer.ready() or time.time()-item['created']>=self.cfg.max_age_seconds:
+                        continue # uncertain signature remains reserved for investigation
+                    recovered=await self.signer.request('/v1/sign',{'attempt_id':item['id'],'transaction':item['transaction']})
+                    raw=bytes.fromhex(recovered['raw_transaction'].removeprefix('0x'))
+                    if Account.recover_transaction(raw).lower()!=item['sender'] or Web3.keccak(raw).to_0x_hex()!=recovered['tx_hash']:
+                        self.store.halt('SIGNATURE_RECOVERY_INTEGRITY'); continue
+                    item=self.store.update_attempt(item['id'],'SIGNED',tx_hash=recovered['tx_hash'],raw_transaction='0x'+raw.hex())
                 receipt=await w3.eth.get_transaction_receipt(item['tx_hash'])
                 block=await w3.eth.get_block(receipt['blockNumber'])
                 if block['hash']!=receipt['blockHash']:
@@ -226,14 +270,22 @@ class ExecutorAdapter:
                              and '0x'+log['topics'][2].hex()[-40:]==item['route']['token_in'].lower()]
                     if len(matches)!=1: raise ValueError('PROFIT_EVENT_RECONCILIATION_FAILED')
                     profit_raw=int.from_bytes(matches[0]['data'],'big')
+                reconciliation={}
+                if receipt['status']==1 and self.cfg.execution_mode=='live':
+                    reconciliation=settled_pnl(receipt,item['route']['executor'],item['recipient'],item['route']['token_in'],int(row['amount_in_raw']),row['token_decimals'],gas_token,token_usd)
+                    if reconciliation['reconciliation_status']=='HALTED': self.store.halt('RECONCILIATION_GT_20_BPS')
+                    elif reconciliation['reconciliation_status']=='ALERT':
+                        self.store.db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('executor_pause:'+row['route_id'],'1'))
+                        self.store.db.commit()
+                        self.store.event(time.time(),'RECONCILIATION_ALERT',reconciliation,attempt_id=item['id'])
                 net=D(profit_raw)/D(10)**row['token_decimals']-gas_token
                 outcome='SUCCESS' if receipt['status']==1 else 'REVERTED'
                 self.store.update_attempt(item['id'],'FINALIZED',outcome=outcome,actual_gas_wei=gas_wei,
-                    realized_net=str(net),mined_block=receipt['blockNumber'],receipt_hash=receipt['blockHash'].to_0x_hex())
+                    reconciliation=reconciliation,realized_net=str(net),mined_block=receipt['blockNumber'],receipt_hash=receipt['blockHash'].to_0x_hex())
                 self.store.resolve_forecast(item['id'],net if outcome=='SUCCESS' else None,outcome)
                 self.store.event(time.time(),'SETTLEMENT_'+outcome,item['id'])
                 if outcome=='REVERTED':
-                    self.store.pause(True)
+                    self.store.halt('EXECUTION_REVERTED')
             except TransactionNotFound:
                 if item['status'] in ('MINED','CONFIRMED'):
                     self.store.update_attempt(item['id'],'UNKNOWN',reason='Receipt disappeared after reorg')
@@ -253,4 +305,5 @@ class ExecutorAdapter:
                         self.store.event(time.time(),'REBROADCAST_PENDING',item['id'])
                 # Unknown broadcasts retain their nonce until investigated.
             except Exception as error:
+                if self.cfg.execution_mode=='live': self.store.halt('RECONCILIATION_INTEGRITY_OR_DATA_FAILURE')
                 self.store.event(time.time(),'RECONCILIATION_PENDING',item['id']+':'+type(error).__name__)

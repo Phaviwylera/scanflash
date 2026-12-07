@@ -72,7 +72,7 @@ export default function AgentDashboard({ walletProvider, walletAccount }) {
   const age = latest ? Math.max(0, clock / 1000 - latest.timestamp) : null;
   const stale = Boolean(error || data?.stale || (age != null && age > (data?.config.max_age_seconds ?? 30)));
   const state = error ? "DISCONNECTED" : data?.health.status ?? "CONNECTING";
-  const verdict = state === "PAUSED" ? "PAUSED" : stale ? "NO_GO" : decision?.status ?? "WAITING";
+  const verdict = ["PAUSED", "HALTED"].includes(state) ? state : stale ? "NO_GO" : decision?.status ?? "WAITING";
   const canShowGo = verdict === "GO";
   const download = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -114,6 +114,13 @@ export default function AgentDashboard({ walletProvider, walletAccount }) {
         {(data?.strategies ?? []).map(route => <tr key={route.strategy}><td>{route.route_id}<small>{number(route.loan)} {route.symbol}</small></td><td>{(route.stale ? "STALE" : route.decision?.status ?? "ERROR").replaceAll("_", " ")}</td><td>{number(route.decision?.dpi, 3)}</td><td>{number(route.decision?.net_profit)} {route.symbol}</td><td>{route.model_health?.status?.replaceAll("_", " ") ?? "WAITING"}<small>{route.decision?.samples ?? 0} risk · {route.model_health?.samples ?? 0} coverage</small></td><td>{route.execution?.status?.replaceAll("_", " ") ?? "WAITING FOR SIGNAL"}</td></tr>)}
       </tbody></table></div>
       {!data?.strategies?.length && <p>Waiting for configured strategies.</p>}
+      <h3>Execution mandate</h3>
+      <p>Treasury: {data?.governance?.treasury ?? "Not configured"}</p>
+      <p>Notional ceiling: $50,000 · Leverage ceiling: 2.5× · Collateral buffer: 15% minimum · Daily drawdown stop: 5%.</p>
+      <p>Gas ceiling: 15% of notional, further restricted by an absolute ETH budget and available balance. No absolute budget means no signing.</p>
+      <p>Mandate version: {data?.governance?.config_version ?? "Waiting"}</p>
+      {data?.governance?.halt_reason && <p role="alert">HALTED: {data.governance.halt_reason}. Automatic recovery cannot clear this stop.</p>}
+      <p>{data?.governance?.funded_submission}</p>
       <h3>Execution lifecycle</h3>
       <p>Contracts: {data?.execution_readiness?.contracts_configured ? "configured" : "missing"} · Server signer: {data?.execution_readiness?.signer_configured ? "configured" : "missing"} · Spending limits: {data?.execution_readiness?.limits_configured ? "configured" : "missing"}</p>
       {(data?.attempts ?? []).slice(0,5).map(attempt => <div className="agent-attempt" key={attempt.id}><span>{attempt.status.replaceAll("_", " ")} · {attempt.strategy}</span>{attempt.reason && <small>{attempt.reason}</small>}{attempt.status === "SHADOW_READY" && <button onClick={() => review(attempt.id)}>Review MetaMask transaction</button>}</div>)}

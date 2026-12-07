@@ -206,6 +206,58 @@ contract ArbitrageBot is IFlashLoanReceiver {
     /// @notice Addresses allowed to trigger arbitrage (keeper bots / EOAs).
     mapping(address => bool) public keepers;
 
+    struct RouteLimit { uint256 maxAmount; uint256 minProfit; bool enabled; }
+    mapping(bytes32 => RouteLimit) public routeLimits;
+    mapping(bytes32 => bool) public usedIntents;
+    address public policySigner;
+    address public guardian;
+    bytes32 public configVersion;
+    uint256 public maxExpirySeconds = 30;
+    error PolicyDenied();
+    event PolicyConfigured(bytes32 indexed version, address indexed signer, address guardian);
+    event RouteConfigured(bytes32 indexed route, uint256 maxAmount, uint256 minProfit, bool enabled);
+    event IntentExecuted(bytes32 indexed intent, bytes32 indexed version);
+
+    function routeKey(ArbParams memory p) public pure returns (bytes32) {
+        return keccak256(abi.encode(p.tokenIn,p.tokenOut,p.dexA,p.dexB,keccak256(p.dexAData),keccak256(p.dexBData)));
+    }
+
+    function configurePolicy(bytes32 version, address signer, address emergencyGuardian, uint256 expiry) external onlyOwner {
+        if (version == bytes32(0) || signer == address(0) || emergencyGuardian == address(0) || expiry == 0 || expiry > 60) revert PolicyDenied();
+        configVersion=version; policySigner=signer; guardian=emergencyGuardian; maxExpirySeconds=expiry;
+        paused=true;
+        emit PolicyConfigured(version,signer,emergencyGuardian);
+    }
+
+    function configureRoute(bytes32 route, uint256 maximum, uint256 floor, bool enabled) external onlyOwner {
+        if (maximum == 0 || floor == 0) revert PolicyDenied();
+        routeLimits[route]=RouteLimit(maximum,floor,enabled);
+        emit RouteConfigured(route,maximum,floor,enabled);
+    }
+
+    function emergencyPause() external {
+        if (msg.sender != guardian && msg.sender != owner) revert NotOwner();
+        paused=true; emit PausedSet(true);
+    }
+
+    function authorizationDigest(ArbParams memory p, bytes32 intent, bytes32 version) public view returns (bytes32) {
+        return keccak256(abi.encode(block.chainid,address(this),keccak256(abi.encode(p)),intent,version));
+    }
+
+    function executeAuthorized(ArbParams calldata p, bytes32 intent, bytes32 version, bytes calldata signature)
+        external onlyKeeper whenNotPaused nonReentrant
+    {
+        if (policySigner == address(0) || version != configVersion || intent == bytes32(0) || usedIntents[intent] || signature.length != 65) revert PolicyDenied();
+        bytes32 r; bytes32 ss; uint8 v;
+        assembly { r := calldataload(signature.offset) ss := calldataload(add(signature.offset,32)) v := byte(0,calldataload(add(signature.offset,64))) }
+        if (uint256(ss) > 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0 || (v != 27 && v != 28)) revert PolicyDenied();
+        bytes32 digest=keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32",authorizationDigest(p,intent,version)));
+        if (ecrecover(digest,v,r,ss) != policySigner) revert PolicyDenied();
+        usedIntents[intent]=true;
+        _execute(p);
+        emit IntentExecuted(intent,version);
+    }
+
     // Reentrancy guard status (1 = unlocked, 2 = locked).
     uint256 private _status = 1;
 
@@ -260,6 +312,15 @@ contract ArbitrageBot is IFlashLoanReceiver {
     ///         profit is swept to `profitRecipient` (step 6).
     /// @param p Full arbitrage parameters (see ArbParams).
     function executeArbitrage(ArbParams calldata p) external onlyKeeper whenNotPaused nonReentrant {
+        // Legacy owner-only test/deployment path; unavailable once policy is configured.
+        if (policySigner != address(0) || msg.sender != owner) revert PolicyDenied();
+        _execute(p);
+    }
+
+    function _execute(ArbParams memory p) internal {
+        RouteLimit memory limit=routeLimits[routeKey(p)];
+        if (!limit.enabled || p.amount > limit.maxAmount || p.minProfit < limit.minProfit) revert PolicyDenied();
+        if (p.deadline > block.timestamp + maxExpirySeconds) revert InvalidDeadline();
         // ---- Validate inputs (fail fast, before touching Aave) ----
         if (p.tokenIn == address(0) || p.tokenOut == address(0)) revert ZeroAddress();
         if (p.dexA == address(0) || p.dexB == address(0)) revert ZeroAddress();

@@ -1,0 +1,41 @@
+{
+  "mandate": {
+    "treasury": "0xE4754d8237C9528FC23E81F9BB8F0aEE9B646bF8",
+    "chain_id": 1,
+    "strategy": "atomic_arbitrage",
+    "max_notional_usd": "50000",
+    "max_leverage": "2.5",
+    "collateral_buffer": ".15",
+    "daily_drawdown": ".05",
+    "gas_notional_fraction": ".15",
+    "absolute_daily_gas_eth": "0",
+    "per_tx_gas_eth": "0",
+    "emergency_reserve_eth": "0",
+    "max_fee_gwei": "0",
+    "approved": false,
+    "exposure_basis": "UNAPPROVED"
+  },
+  "executor": "0x3333333333333333333333333333333333333333",
+  "operator": "0x4444444444444444444444444444444444444444",
+  "equity_scope": "",
+  "routes": [
+    {
+      "token_in": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+      "token_out": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+      "symbol": "USDC",
+      "token_usd_feed": "0x8fFfFfd4AfB6115b954Bd326cbe7B4BA576818f6",
+      "quoter_a": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+      "quoter_b": "0x61fFE014bA17989E743c5F6cB21bF9697530B21e",
+      "router_a": "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+      "router_b": "0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+      "id": "approved-route",
+      "adapter_a": "0x1111111111111111111111111111111111111111",
+      "adapter_b": "0x2222222222222222222222222222222222222222",
+      "decimals": 6,
+      "minimum_profit_raw": "100000000",
+      "data_a": "00",
+      "data_b": "00"
+    }
+  ],
+  "code_hashes": {}
+}
