@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
+import AgentDashboard from "./AgentDashboard";
 import {
   Activity,
   ArrowDown,
@@ -670,6 +671,7 @@ function App() {
 
         <div className="workspace-label">WORKSPACE</div>
         <nav className="side-nav" aria-label="Main navigation">
+          <a className="nav-item" href="#agent" onClick={() => setMobileMenuOpen(false)}><Activity size={17}/><span>DPI Agent</span></a>
           <a className="nav-item nav-item--active" href="#workbench" onClick={() => setMobileMenuOpen(false)}>
             <Layers3 size={17} /><span>Workbench</span><span className="nav-active-mark" />
           </a>
@@ -752,6 +754,8 @@ function App() {
             <MetricCard icon={Wallet} label="WALLET GAS BALANCE" value={walletBalance === null ? "—" : `${Number(ethers.formatEther(walletBalance)).toFixed(4)} ${chain.currency}`} foot={account ? shortAddress(account) : "Wallet not connected"} />
             <MetricCard icon={Activity} label="QUOTE PROFIT · PRE-GAS" value={quote ? formattedExpectedProfit : "—"} foot={quote ? `Block ${quote.blockNumber.toLocaleString()} · excludes gas` : "Run a route quote to populate"} accent={Boolean(tradeClearsFloor)} />
           </section>
+
+          <AgentDashboard />
 
           <div className="workbench-grid">
             <section className="panel trade-panel">
