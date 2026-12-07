@@ -3,4 +3,8 @@ out/
 cache/
 broadcast/
 .env
+.env.local
+*.local
 lib/
+.vercel/
+web/dist/

@@ -103,6 +103,25 @@ After deployment, authorize your keeper wallet:
 bot.setKeeper(keeperAddress, true);
 ```
 
+## Web console
+
+A wallet-connected Vite interface lives in `web/`. It supports Ethereum and
+Polygon, reads Uniswap V2/V3 quotes and the current Aave premium from the
+connected RPC, lets you simulate against your configured bot, and only enables
+execution after a successful simulation plus an explicit live-transaction
+confirmation. Contract and adapter addresses are saved in browser local
+storage; the app does not collect or persist wallet keys.
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+For Vercel, set the project root directory to `web`, framework to Vite, and
+use `npm run build` with output directory `dist`. The frontend needs no server
+secrets; wallet reads and signing happen through the user's injected wallet.
+
 ## Run the keeper
 
 ```bash
