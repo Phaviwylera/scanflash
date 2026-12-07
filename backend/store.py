@@ -98,6 +98,8 @@ class Store:
             spent_wei=sum(int(a if a is not None else g) for g,a,u,v,s in rows if s!='RELEASED')
             spent_usd=sum((D(v if v is not None else u) for g,a,u,v,s in rows if s!='RELEASED'),D(0))
             cost=D(gas_wei)/D(10)**18*price
+            if cost>D('1'): raise ValueError('PER_TX_USD_GAS_LIMIT')
+            if spent_usd+cost>D('5'): raise ValueError('DAILY_GAS_LIMIT')
             if D(gas_wei)>mandate.per_tx_gas_eth*D(10)**18: raise ValueError('PER_TX_GAS_LIMIT')
             if spent_wei+gas_wei>mandate.absolute_daily_gas_eth*D(10)**18: raise ValueError('DAILY_GAS_LIMIT')
             # Percentage is a ceiling, never permission to exceed the absolute budget.

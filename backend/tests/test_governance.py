@@ -71,11 +71,11 @@ def test_transfers_cannot_hide_drawdown_and_baseline_is_immutable(tmp_path):
 def test_gas_budget_includes_old_pending_and_actual_spend(tmp_path):
     s=Store(str(tmp_path/'db')); equity(s)
     m=mandate()
-    s.reserve('a','op',1,10000,2*10**15,3000,m)
+    s.reserve('a','op',1,10000,2*10**14,3000,m)
     s.reservation_signed('a','hash')
-    s.settle_reservation('a',2*10**15,6)
-    small=m.model_copy(update={'absolute_daily_gas_eth':D('.0021')})
-    with pytest.raises(ValueError,match='DAILY_GAS_LIMIT'): s.reserve('b','op',2,10000,2*10**15,3000,small)
+    s.settle_reservation('a',2*10**14,D('.6'))
+    small=m.model_copy(update={'absolute_daily_gas_eth':D('.00021')})
+    with pytest.raises(ValueError,match='DAILY_GAS_LIMIT'): s.reserve('b','op',2,10000,2*10**14,3000,small)
     assert s.halted()=='DAILY_GAS_LIMIT'
 
 
@@ -159,7 +159,7 @@ def test_independent_service_validates_authorizes_signs_and_reserves(tmp_path,mo
     app=create_signer(cfg,str(path),str(tmp_path/'signer.db'),account.key.hex(),'proposal','equity')
     p=(cfg.token_in,cfg.token_out,route['adapter_a'],route['adapter_b'],10000_000000,10**18,10350_000000,200_000000,now+25,b'\x11',b'\x22')
     contract=real.eth.contract(address=executor,abi=EXECUTOR)
-    tx=dict(chainId=1,to=executor,value=0,nonce=7,gas=300000,maxFeePerGas=3_000000000,maxPriorityFeePerGas=1_000000000,
+    tx=dict(chainId=1,to=executor,value=0,nonce=7,gas=300000,maxFeePerGas=1_000000000,maxPriorityFeePerGas=1_000000000,
             data=contract.encode_abi('executeArbitrage',args=[p]))
     headers={'Authorization':'Bearer proposal'}
     async def run():

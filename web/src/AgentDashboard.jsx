@@ -1,3 +1,4 @@
+import DeployContracts from "./DeployContracts.jsx";
 import { useEffect, useState } from "react";
 import { Activity, ShieldCheck, Zap, Download, RefreshCw } from "lucide-react";
 import "./agent.css";
@@ -121,6 +122,7 @@ export default function AgentDashboard({ walletProvider, walletAccount }) {
       <p>Mandate version: {data?.governance?.config_version ?? "Waiting"}</p>
       {data?.governance?.halt_reason && <p role="alert">HALTED: {data.governance.halt_reason}. Automatic recovery cannot clear this stop.</p>}
       <p>{data?.governance?.funded_submission}</p>
+      <DeployContracts provider={walletProvider} account={walletAccount}/>
       <h3>Execution lifecycle</h3>
       <p>Contracts: {data?.execution_readiness?.contracts_configured ? "configured" : "missing"} · Server signer: {data?.execution_readiness?.signer_configured ? "configured" : "missing"} · Spending limits: {data?.execution_readiness?.limits_configured ? "configured" : "missing"}</p>
       {(data?.attempts ?? []).slice(0,5).map(attempt => <div className="agent-attempt" key={attempt.id}><span>{attempt.status.replaceAll("_", " ")} · {attempt.strategy}</span>{attempt.reason && <small>{attempt.reason}</small>}{attempt.status === "SHADOW_READY" && <button onClick={() => review(attempt.id)}>Review MetaMask transaction</button>}</div>)}
