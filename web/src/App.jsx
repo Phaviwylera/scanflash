@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ethers } from "ethers";
 import AgentDashboard from "./AgentDashboard";
+import { watchMetaMask } from "./walletProviders";
 import {
   Activity,
   ArrowDown,
@@ -153,6 +154,9 @@ function formatToken(amount, decimals, maxFractionDigits = 6) {
 }
 
 function getErrorMessage(error) {
+  const code = error?.code ?? error?.info?.error?.code;
+  if (Number(code) === -32002) return "A MetaMask request is already pending. Open the MetaMask extension to approve or reject it, then retry.";
+  if (Number(code) === 4001 || code === "ACTION_REJECTED") return "Request cancelled in MetaMask.";
   const reason = error?.reason || error?.shortMessage || error?.info?.error?.message || error?.message;
   if (!reason) return "The request could not be completed. Check the wallet, route, and contract settings.";
   if (reason.includes("NotKeeper")) return "This wallet is not authorized as a keeper or owner on the bot contract.";
@@ -281,21 +285,42 @@ function App() {
   }, [clearQuote]);
 
   useEffect(() => {
-    if (!window.ethereum) return undefined;
-    setInjectedProvider(window.ethereum);
+    return watchMetaMask(window, setInjectedProvider);
+  }, []);
 
-    const handleAccounts = (accounts) => setAccount(accounts?.[0] ? ethers.getAddress(accounts[0]) : "");
-    const handleChain = (hexChainId) => loadNetworkConfig(Number(hexChainId));
-    window.ethereum.on?.("accountsChanged", handleAccounts);
-    window.ethereum.on?.("chainChanged", handleChain);
-    window.ethereum.request({ method: "eth_accounts" }).then(handleAccounts).catch(() => {});
-    window.ethereum.request({ method: "eth_chainId" }).then(handleChain).catch(() => {});
+  useEffect(() => {
+    if (!injectedProvider) return undefined;
+    let active = true;
+    setAccount("");
+    setWalletBalance(null);
+    clearQuote();
+    const handleAccounts = (accounts) => {
+      if (!active) return;
+      setAccount(ethers.isAddress(accounts?.[0]) ? ethers.getAddress(accounts[0]) : "");
+      clearQuote();
+    };
+    const handleChain = (hexChainId) => {
+      if (active) loadNetworkConfig(Number(hexChainId));
+    };
+    const handleDisconnect = () => {
+      if (!active) return;
+      setAccount("");
+      setWalletBalance(null);
+      clearQuote();
+    };
+    injectedProvider.on?.("accountsChanged", handleAccounts);
+    injectedProvider.on?.("chainChanged", handleChain);
+    injectedProvider.on?.("disconnect", handleDisconnect);
+    injectedProvider.request({ method: "eth_accounts" }).then(handleAccounts).catch(() => {});
+    injectedProvider.request({ method: "eth_chainId" }).then(handleChain).catch(() => {});
 
     return () => {
-      window.ethereum.removeListener?.("accountsChanged", handleAccounts);
-      window.ethereum.removeListener?.("chainChanged", handleChain);
+      active = false;
+      injectedProvider.removeListener?.("accountsChanged", handleAccounts);
+      injectedProvider.removeListener?.("chainChanged", handleChain);
+      injectedProvider.removeListener?.("disconnect", handleDisconnect);
     };
-  }, [loadNetworkConfig]);
+  }, [injectedProvider, loadNetworkConfig, clearQuote]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowSeconds(Math.floor(Date.now() / 1000)), 1000);
@@ -345,17 +370,18 @@ function App() {
   }, [botAddress, dexA, dexB]);
 
   const connectWallet = async () => {
-    if (!window.ethereum) {
-      showToast("Install a wallet such as MetaMask to connect.", "error");
+    if (!injectedProvider) {
+      showToast("MetaMask was not detected. Enable or install the MetaMask extension, then reload this page. Other wallets will not be opened.", "error");
       return;
     }
     setIsConnecting(true);
     try {
-      const accounts = await window.ethereum.request({ method: "eth_requestAccounts" });
-      if (accounts?.[0]) setAccount(ethers.getAddress(accounts[0]));
-      const currentChainId = Number(await window.ethereum.request({ method: "eth_chainId" }));
+      const accounts = await injectedProvider.request({ method: "eth_requestAccounts" });
+      if (!ethers.isAddress(accounts?.[0])) throw new Error("MetaMask did not return an account. Unlock MetaMask and choose an account, then retry.");
+      const currentChainId = Number(await injectedProvider.request({ method: "eth_chainId" }));
+      setAccount(ethers.getAddress(accounts[0]));
       loadNetworkConfig(currentChainId);
-      showToast("Wallet connected.", "success");
+      showToast("MetaMask connected.", "success");
     } catch (error) {
       showToast(getErrorMessage(error), "error");
     } finally {
@@ -365,14 +391,14 @@ function App() {
 
   const switchChain = async (nextChainId) => {
     if (!CHAINS[nextChainId]) return;
-    if (!window.ethereum) {
+    if (!injectedProvider) {
       loadNetworkConfig(nextChainId);
       showToast("Connect a wallet to use on-chain features.", "info");
       return;
     }
     setIsSwitchingChain(true);
     try {
-      await window.ethereum.request({
+      await injectedProvider.request({
         method: "wallet_switchEthereumChain",
         params: [{ chainId: ethers.toBeHex(nextChainId) }],
       });
@@ -729,7 +755,7 @@ function App() {
             ) : (
               <button className="connect-button" onClick={connectWallet} disabled={isConnecting}>
                 {isConnecting ? <LoaderCircle className="spin" size={15} /> : <Wallet size={15} />}
-                <span>{isConnecting ? "Connecting" : "Connect wallet"}</span>
+                <span>{isConnecting ? "Connecting MetaMask…" : "Connect MetaMask"}</span>
               </button>
             )}
           </div>
