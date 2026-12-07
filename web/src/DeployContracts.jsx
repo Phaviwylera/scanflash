@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Contract, getCreateAddress, formatEther } from "ethers";
+import { deploymentFees } from "./deploymentFees.js";
 import plan from "./deployment-plan.json";
 
 const owner = "0xe4754d8237c9528fc23e81f9bb8f0aee9b646bf8";
@@ -35,11 +36,9 @@ export default function DeployContracts({ provider, account }) {
       if (round[1]<=0n || age<0n || age>3600n || round[4]<round[0] || decimals!==8n) throw Error("Fresh ETH/USD valuation unavailable.");
       const data=plan.deployments[index].data;
       const gasLimit=(await provider.estimateGas({from:owner,data,value:0n}))*120n/100n;
-      const capWei=caps[index]*10n**24n/round[1]; // cents * 1e18 * 1e8 / 100 / price
-      const maxFeePerGas=fees.maxFeePerGas;
-      if (!maxFeePerGas || !fees.maxPriorityFeePerGas || gasLimit*maxFeePerGas>capWei) throw Error("Current maximum gas charge exceeds this deployment's budget. Wait for lower fees.");
-      setMessage("Review contract creation and the gas maximum in MetaMask. Increasing the gas limits changes the approved budget.");
-      const sent=await signer.sendTransaction({chainId:1,nonce,data,value:0n,gasLimit,maxFeePerGas,maxPriorityFeePerGas:fees.maxPriorityFeePerGas});
+      const boundedFees = deploymentFees(caps[index], round[1], gasLimit, block.baseFeePerGas, fees.maxFeePerGas, fees.maxPriorityFeePerGas);
+      setMessage("Review the capped fee in MetaMask. A capped transaction may wait for inclusion.");
+      const sent=await signer.sendTransaction({chainId:1,nonce,data,value:0n,gasLimit,...boundedFees});
       localStorage.setItem("scanflash-deploy-v1-"+index,sent.hash);
       setMessage("Submitted "+sent.hash+"; waiting for receipt.");
       const receipt=await sent.wait();
