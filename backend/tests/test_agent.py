@@ -231,6 +231,22 @@ def test_manager_bounds_concurrency_and_isolates_failing_route(tmp_path):
     assert executor.process.await_count==0 # warmup never signs or simulates
 
 
+def test_same_block_poll_preserves_execution_intent(tmp_path):
+    settings=cfg()
+    store=Store(str(tmp_path/'db.sqlite3'))
+    executor=SimpleNamespace(process=AsyncMock())
+    manager=StrategyManager(settings,store,executor)
+    item={**row(),'execution':{'status':'SHADOW_READY','id':'existing'}}
+    item['decision']['net_profit']='337'
+    route=SimpleNamespace(id='test',loans=[D('10000')])
+    manager.load_routes=lambda: [route]
+    manager.key=lambda route,loan: 'test'
+    manager.evaluate=AsyncMock(return_value=item)
+    result=asyncio.run(manager.cycle({'number':100}))
+    assert result[0]['execution']['status']=='SHADOW_READY'
+    executor.process.assert_not_awaited()
+
+
 def test_restricted_signer_accepts_only_its_prepared_atomic_transaction():
     account=Account.create()
     settings=Settings(_env_file=None,execution_mode='live',signing_key=account.key.hex(),operator=account.address,

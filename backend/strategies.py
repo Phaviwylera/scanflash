@@ -99,6 +99,8 @@ class StrategyManager:
         valid.sort(key=lambda r:D(r['decision']['net_profit']),reverse=True)
         attempted=set()
         for item in valid:
+            # Repeated polling of one block must preserve its execution result.
+            if item.get('execution'): continue
             if item['route_id'] in attempted: continue
             if item['decision']['status'] in ('SIMULATION_REQUIRED','GO'):
                 result=await self.executor.process(item,self.coordinators[item['strategy']],self.cfg,self.health)
