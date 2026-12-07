@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY backend/requirements.lock /app/requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
-COPY backend /app/backend
+COPY --chown=10001:10001 backend /app/backend
 RUN mkdir -p /data && useradd -u 10001 agent && chown agent /data
 USER agent
 ENV DPI_DB_PATH=/data/dpi.sqlite3
