@@ -1,0 +1,14 @@
+{
+  "name": "scanflash",
+  "version": "1.0.0",
+  "description": "Aave V3 flash-loan arbitrage bot between two DEXs (Solidity + keeper)",
+  "private": true,
+  "scripts": {
+    "keeper": "node keeper/arbKeeper.js",
+    "check:keeper": "node --check keeper/arbKeeper.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "ethers": "^6.13.0"
+  }
+}
