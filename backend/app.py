@@ -29,6 +29,8 @@ def create_app(settings=None):
                 if rows and 'friction' in rows[-1]:
                     manager.states[key]=rows[-1]
 
+        app.state.published_states = dict(manager.states)
+
         async def observe():
             provider=QuoteCoordinator(cfg).w3
             try:
@@ -36,6 +38,7 @@ def create_app(settings=None):
                     try:
                         block=await provider.eth.get_block('latest')
                         rows=await manager.cycle(block)
+                        app.state.published_states = dict(manager.states)
                         if rows:
                             app.state.health.update(status='OBSERVING',last_success=time.time())
                         else:
@@ -80,7 +83,7 @@ def create_app(settings=None):
         for route in manager.routes:
             for loan in route.loans:
                 key=manager.key(route,loan)
-                row=manager.states.get(key,{})
+                row=app.state.published_states.get(key,{})
                 item={k:row[k] for k in ('block','hash','timestamp','friction','spot_inputs','forecast_uncertainty','error') if k in row}
                 item.update(route_id=route.id,loan=str(loan),symbol=route.symbol,strategy=key,
                             stale=now-row.get('timestamp',0)>cfg.max_age_seconds)
